@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gobuster Directory Scanner — NMAP Security Suite</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <div class="glass-bg"></div>
+
+    <nav class="topbar">
+        <div class="topbar-inner">
+            <a href="{{ url_for('dashboard') }}" class="brand">
+                <span class="brand-badge">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><circle cx="12" cy="11" r="2.5"></circle></svg>
+                </span>
+                <span>NMAP Security Suite</span>
+            </a>
+            <div class="nav-pills">
+                <a href="{{ url_for('dashboard') }}" class="nav-pill">Dashboard</a>
+                <a href="{{ url_for('ip_scan_page') }}" class="nav-pill">IP Accessibility</a>
+                <a href="{{ url_for('port_scan_page') }}" class="nav-pill">Open Ports</a>
+                <a href="{{ url_for('service_scan_page') }}" class="nav-pill">Service & SSL</a>
+                <a href="{{ url_for('automator_scan_page') }}" class="nav-pill">Automator</a>
+                <a href="{{ url_for('gobuster_scan_page') }}" class="nav-pill active">Gobuster</a>
+            </div>
+            <div class="topbar-right">
+                <a href="{{ url_for('logout') }}" class="btn-sm">Logout</a>
+            </div>
+        </div>
+    </nav>
+
+    <aside class="resource-card" id="resource-card">
+        <h4><span>System Resources</span><span class="live-dot"></span></h4>
+        <div class="resource-metric">
+            <div class="resource-metric-header"><span>CPU</span><span id="res-cpu-text">0%</span></div>
+            <div class="resource-bar-bg"><div class="resource-bar-fill" id="res-cpu-bar"></div></div>
+        </div>
+        <div class="resource-metric">
+            <div class="resource-metric-header"><span>RAM</span><span id="res-ram-text">0%</span></div>
+            <div class="resource-bar-bg"><div class="resource-bar-fill" id="res-ram-bar"></div></div>
+        </div>
+        <div class="resource-meta">
+            <span id="res-cores-text">Cores: -</span>
+            <span id="res-active-text">Active Scans: 0</span>
+        </div>
+    </aside>
+
+    <div class="container">
+        <header class="glass-panel page-hero">
+            <div class="page-hero-left">
+                <div class="hero-icon-box">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="3"></circle></svg>
+                </div>
+                <div>
+                    <h1>Gobuster Directory Scanner</h1>
+                    <p>Discover accessible web directories, exposed files, admin panels, and sensitive endpoints</p>
+                </div>
+            </div>
+            <span class="mode-pill">gobuster dir</span>
+        </header>
+
+        <main>
+            <section class="glass-panel" id="upload-section">
+                <h2>Configure Targets & Wordlist Options</h2>
+                <div class="ingest-grid">
+                    <div class="ingest-box">
+                        <div class="upload-zone" id="drop-zone">
+                            <div class="upload-content">
+                                <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                                <p style="color: var(--text-primary); font-weight: 500;">Drag and drop your CSV or Excel (.xlsx) file here</p>
+                                <p class="text-sm">CSV ('IP' or 'URL') or multi-sheet .xlsx (each sheet name = Request ID)</p>
+                                <input type="file" id="file-input" accept=".csv,.xlsx" class="hidden">
+                                <button class="btn btn-primary" id="browse-btn" type="button">Browse Files</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="ingest-box">
+                        <div>
+                            <h3>Or Enter Multiple URLs / IPs Manually</h3>
+                            <p class="text-sm" style="margin-bottom: 0.75rem;">Separate targets by new lines, commas, or spaces (e.g. <code>https://example.com</code> or <code>192.168.1.10</code>).</p>
+                            <textarea id="manual-ips" class="modern-textarea" rows="4" placeholder="https://example.com&#10;http://192.168.1.10:8080&#10;api.example.org"></textarea>
+                        </div>
+                        <div style="display: flex; flex-wrap: wrap; gap: 0.85rem; align-items: flex-end; margin-top: 1rem;">
+                            <div>
+                                <label for="concurrency-input" class="text-sm" style="display: block; margin-bottom: 0.35rem;">Parallel Targets</label>
+                                <input type="number" id="concurrency-input" class="modern-input" min="1" max="50" value="3" style="width: 120px;">
+                            </div>
+                            <button class="btn btn-primary" id="start-manual-btn" type="button">Start Manual Scan</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1.25rem; margin-top: 1.5rem; padding-top: 1.35rem; border-top: 1px solid var(--glass-border);">
+                    <div>
+                        <label for="wordlist-preset" class="text-sm" style="display: block; margin-bottom: 0.35rem;">Predefined Wordlist</label>
+                        <select id="wordlist-preset" class="modern-select">
+                            <option value="seclists_common.txt" selected>SecLists Common (4,752 paths)</option>
+                            <option value="seclists_quickhits.txt">SecLists QuickHits (2,571 paths)</option>
+                            <option value="seclists_raft_small_dirs.txt">SecLists Raft Small Dirs (20,115 paths)</option>
+                            <option value="seclists_api_endpoints.txt">SecLists API Endpoints (295 paths)</option>
+                            <option value="common_dirs.txt">Built-in Fast Security Paths (104 paths)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="wordlist-file" class="text-sm" style="display: block; margin-bottom: 0.35rem;">Custom Wordlist (.txt, overrides preset)</label>
+                        <input type="file" id="wordlist-file" accept=".txt" class="modern-input" style="padding: 0.48rem 0.65rem;">
+                    </div>
+                    <div>
+                        <label for="gobuster-extensions" class="text-sm" style="display: block; margin-bottom: 0.35rem;">File Extensions (optional)</label>
+                        <input type="text" id="gobuster-extensions" class="modern-input" placeholder="e.g. php,html,txt,bak,json">
+                    </div>
+                    <div>
+                        <label for="gobuster-status-codes" class="text-sm" style="display: block; margin-bottom: 0.35rem;">Match Status Codes</label>
+                        <input type="text" id="gobuster-status-codes" class="modern-input" value="200,204,301,302,307,401,403">
+                    </div>
+                    <div>
+                        <label for="gobuster-threads" class="text-sm" style="display: block; margin-bottom: 0.35rem;">Threads per Target</label>
+                        <input type="number" id="gobuster-threads" class="modern-input" min="1" max="40" value="10">
+                    </div>
+                </div>
+
+                <div id="upload-error" class="error-msg hidden"></div>
+
+                <div id="saved-jobs-panel" class="hidden" style="margin-top: 1.75rem; padding-top: 1.35rem; border-top: 1px solid var(--glass-border);">
+                    <h3 style="color: var(--accent-blue);">Saved / Interrupted Scans (Power-Cut Recovery)</h3>
+                    <div id="saved-jobs-list" class="queue-list"></div>
+                </div>
+            </section>
+
+            <section class="glass-panel hidden" id="progress-section">
+                <h2>Scanning in Progress</h2>
+                <div id="request-id-tabs" class="live-tabs hidden" style="margin-bottom: 1rem;"></div>
+                <div class="progress-info">
+                    <span id="scan-status-text">Initializing...</span>
+                    <span id="scan-count" class="mono">0 / 0</span>
+                </div>
+                <div class="progress-bar-container" style="margin-bottom: 1.35rem;">
+                    <div class="progress-bar" id="progress-bar-fill"></div>
+                </div>
+                <div class="action-buttons flex-between" id="scan-actions" style="justify-content: flex-start; gap: 0.65rem; flex-wrap: wrap;">
+                    <button class="btn-sm" id="pause-btn" style="background: rgba(251, 191, 36, 0.16); border-color: rgba(251, 191, 36, 0.45);">Pause Scan</button>
+                    <button class="btn-sm hidden" id="resume-btn" style="background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.45);">Resume Scan</button>
+                    <button class="btn-sm" id="skip-btn">Skip Active Target</button>
+                    <button class="btn-sm" id="live-btn">Live CLI View</button>
+                    <button class="btn-sm" id="troubleshoot-btn" style="background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45);">Troubleshoot Scan</button>
+                    <button class="btn-sm" id="abort-btn" style="background: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.45);">Abort Scan</button>
+                    <div style="display: inline-flex; align-items: center; gap: 0.45rem; margin-left: auto;">
+                        <label for="live-concurrency-input" class="text-sm">Parallel:</label>
+                        <input type="number" id="live-concurrency-input" class="modern-input" min="1" max="50" value="3" style="width: 68px; padding: 0.35rem 0.5rem;">
+                        <button class="btn-sm" id="update-concurrency-btn" type="button" style="background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.45);">Apply</button>
+                    </div>
+                </div>
+
+                <div id="target-queue-panel" class="queue-grid hidden">
+                    <div class="queue-column">
+                        <h3>Ongoing Scans (Parallel)</h3>
+                        <div id="active-targets-list" class="queue-list"></div>
+                    </div>
+                    <div class="queue-column">
+                        <h3>Upcoming Queue</h3>
+                        <div id="upcoming-targets-list" class="queue-list"></div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="glass-panel hidden" id="results-section">
+                <div class="flex-between" style="flex-wrap: wrap; gap: 0.75rem;">
+                    <h2 style="margin-bottom: 0;">Directory Scan Results</h2>
+                    <div class="bulk-actions-bar">
+                        <label id="zip-splitter-wrap" class="hidden text-sm" style="display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; margin-right: 0.25rem;">
+                            <input type="checkbox" id="zip-splitter-toggle"> Zip Splitter (5 MB max)
+                        </label>
+                        <button class="btn-sm hidden" id="download-bulk-html-btn" style="background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45);">Download Selected HTML (.zip)</button>
+                        <button class="btn-sm hidden" id="download-bulk-png-btn" style="background: rgba(129, 140, 248, 0.2); border-color: rgba(129, 140, 248, 0.5);">Download PNGs (.zip)</button>
+                        <button class="btn-sm hidden" id="download-bulk-png-sep-btn" style="background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.45);">Download PNGs (Separate)</button>
+                        <button class="btn btn-success hidden" id="download-btn">Download CSV Report</button>
+                    </div>
+                </div>
+                <div class="table-container">
+                    <table id="results-table">
+                        <thead>
+                            <tr>
+                                <th style="width: 36px;"><input type="checkbox" id="select-all-results" title="Select All"></th>
+                                <th>Target</th>
+                                <th>Accessible Directories</th>
+                                <th>Security Findings</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="results-body"></tbody>
+                    </table>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <footer class="text-center text-sm" style="padding: 1rem 1rem 2rem;">
+        &copy; Copyright at Vedant Patil
+    </footer>
+
+    <div class="modal hidden" id="raw-modal">
+        <div class="modal-content glass-panel">
+            <div class="modal-header">
+                <h3>Raw Gobuster Output</h3>
+                <button class="close-btn" id="close-modal">&times;</button>
+            </div>
+            <div class="command-line"><code>$ <span id="modal-command"></span></code></div>
+            <pre class="terminal" id="modal-output"></pre>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="ts-modal">
+        <div class="modal-content glass-panel" style="max-width: 520px;">
+            <div class="modal-header">
+                <h3>Mid-Scan Diagnostics</h3>
+                <button class="close-btn" id="close-ts-modal">&times;</button>
+            </div>
+            <div>
+                <p><strong>Active Target:</strong> <span id="ts-target">N/A</span></p>
+                <p><strong>Elapsed Time:</strong> <span id="ts-elapsed">0</span> seconds</p>
+                <div style="margin-top: 1rem;">
+                    <span id="ts-diagnostic" class="badge badge-info" style="display:inline-block; text-align: left; white-space: normal; line-height: 1.4; padding:0.5rem 0.75rem;">Waiting...</span>
+                </div>
+            </div>
+            <div style="margin-top: 1.5rem; display: flex; justify-content: flex-end; gap: 1rem;">
+                <button class="btn btn-primary" id="ts-restart-btn">Force Restart Current Target</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal hidden" id="live-modal">
+        <div class="modal-content glass-panel" style="max-width: 860px; width: 92%;">
+            <div class="modal-header">
+                <h3>Live Gobuster Console</h3>
+                <button class="close-btn" id="close-live-modal">&times;</button>
+            </div>
+            <div id="live-tabs" class="live-tabs"></div>
+            <pre class="terminal" id="live-output" style="height: 400px; background: #04070d; color: #34d399; margin-top: 1rem;">Waiting for output...</pre>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/queue_ui.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/main_gobuster.js') }}"></script>
+</body>
+</html>

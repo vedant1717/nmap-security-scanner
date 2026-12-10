@@ -3,55 +3,37 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Nmap Automator Scan - NMAP Security Scanner</title>
-    <!-- Use Google Fonts -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <title>Nmap Automator Scanner — NMAP Security Suite</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-    <style>
-        .back-btn {
-            position: absolute;
-            left: 20px;
-            top: 20px;
-            text-decoration: none;
-            color: var(--accent-blue);
-            font-weight: 500;
-        }
-        .back-btn:hover { color: #fff; }
-        
-        .scan-type-selector {
-            margin-top: 2rem;
-            padding-top: 1.5rem;
-            border-top: 1px solid rgba(255,255,255,0.1);
-        }
-        .scan-type-selector select {
-            width: 100%;
-            max-width: 500px;
-            padding: 0.75rem;
-            border-radius: 6px;
-            border: 1px solid rgba(255,255,255,0.2);
-            background: rgba(13, 17, 23, 0.9);
-            color: #fff;
-            font-size: 1rem;
-            cursor: pointer;
-            outline: none;
-            transition: all 0.3s ease;
-        }
-        .scan-type-selector select:focus {
-            border-color: var(--accent-blue);
-            box-shadow: 0 0 8px rgba(88, 166, 255, 0.4);
-        }
-        .scan-type-desc {
-            margin-top: 0.75rem;
-            font-size: 0.9rem;
-            color: var(--text-secondary);
-            line-height: 1.5;
-        }
-    </style>
 </head>
 <body>
     <div class="glass-bg"></div>
+
+    <nav class="topbar">
+        <div class="topbar-inner">
+            <a href="{{ url_for('dashboard') }}" class="brand">
+                <span class="brand-badge">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><circle cx="12" cy="11" r="2.5"></circle></svg>
+                </span>
+                <span>NMAP Security Suite</span>
+            </a>
+            <div class="nav-pills">
+                <a href="{{ url_for('dashboard') }}" class="nav-pill">Dashboard</a>
+                <a href="{{ url_for('ip_scan_page') }}" class="nav-pill">IP Accessibility</a>
+                <a href="{{ url_for('port_scan_page') }}" class="nav-pill">Open Ports</a>
+                <a href="{{ url_for('service_scan_page') }}" class="nav-pill">Service & SSL</a>
+                <a href="{{ url_for('automator_scan_page') }}" class="nav-pill active">Automator</a>
+                <a href="{{ url_for('gobuster_scan_page') }}" class="nav-pill">Gobuster</a>
+            </div>
+            <div class="topbar-right">
+                <a href="{{ url_for('logout') }}" class="btn-sm">Logout</a>
+            </div>
+        </div>
+    </nav>
+
     <aside class="resource-card" id="resource-card">
-        <h4>System Resources</h4>
+        <h4><span>System Resources</span><span class="live-dot"></span></h4>
         <div class="resource-metric">
             <div class="resource-metric-header"><span>CPU</span><span id="res-cpu-text">0%</span></div>
             <div class="resource-bar-bg"><div class="resource-bar-fill" id="res-cpu-bar"></div></div>
@@ -65,87 +47,98 @@
             <span id="res-active-text">Active Scans: 0</span>
         </div>
     </aside>
-    
+
     <div class="container">
-        <header class="glass-panel text-center" style="position: relative;">
-            <a href="{{ url_for('dashboard') }}" class="back-btn">&larr; Back to Dashboard</a>
-            <a href="{{ url_for('logout') }}" class="btn btn-sm" style="position: absolute; right: 20px; top: 20px; text-decoration: none;">Logout</a>
-            <h1>Nmap Automator Scanner</h1>
-            <p>Full Scripted Automation Scan Mode (nmapAutomator.sh)</p>
+        <header class="glass-panel page-hero">
+            <div class="page-hero-left">
+                <div class="hero-icon-box">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                </div>
+                <div>
+                    <h1>Nmap Automator Scanner</h1>
+                    <p>Full scripted automation workflow with CVE, script, UDP, and recon modes</p>
+                </div>
+            </div>
+            <span class="mode-pill">nmapAutomator.sh</span>
         </header>
 
         <main>
-            <!-- Upload Section -->
             <section class="glass-panel" id="upload-section">
-                <h2>Upload Targets</h2>
-                <div class="upload-zone" id="drop-zone">
-                    <div class="upload-content">
-                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-                        <p>Drag and drop your CSV file here</p>
-                        <p class="text-sm">Requirements: Must contain an 'IP' column</p>
-                        <input type="file" id="file-input" accept=".csv" class="hidden">
-                        <button class="btn btn-primary" id="browse-btn">Browse Files</button>
-                    </div>
-                </div>
-
-                <div style="margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid rgba(255,255,255,0.1);">
-                    <h3 style="margin-bottom: 0.5rem; color: var(--text-primary); font-size: 1.1rem;">Or Enter Multiple IPs Manually</h3>
-                    <p style="margin-bottom: 0.75rem; color: var(--text-secondary); font-size: 0.9rem;">Enter multiple IPs separated by new lines, commas, or spaces.</p>
-                    <textarea id="manual-ips" rows="4" placeholder="192.168.1.1&#10;192.168.1.2, 192.168.1.3&#10;10.0.0.5" style="width: 100%; padding: 0.75rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.25); color: #fff; font-family: monospace; resize: vertical;"></textarea>
-                    <div style="display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-end; margin-top: 1rem;">
-                        <div>
-                            <label for="concurrency-input" style="display: block; font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 0.35rem;">Parallel Scans (Concurrent IPs)</label>
-                            <input type="number" id="concurrency-input" min="1" max="50" value="3" style="width: 140px; padding: 0.6rem 0.75rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.25); color: #fff;">
+                <h2>Configure Targets & Scan Mode</h2>
+                <div class="ingest-grid">
+                    <div class="ingest-box">
+                        <div class="upload-zone" id="drop-zone">
+                            <div class="upload-content">
+                                <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                                <p style="color: var(--text-primary); font-weight: 500;">Drag and drop your CSV or Excel (.xlsx) file here</p>
+                                <p class="text-sm">CSV ('IP' column) or multi-sheet .xlsx (each sheet name = Request ID)</p>
+                                <input type="file" id="file-input" accept=".csv,.xlsx" class="hidden">
+                                <button class="btn btn-primary" id="browse-btn" type="button">Browse Files</button>
+                            </div>
                         </div>
-                        <button class="btn btn-primary" id="start-manual-btn" type="button">Start Manual Scan</button>
+                    </div>
+
+                    <div class="ingest-box">
+                        <div>
+                            <h3>Or Enter Multiple IPs / URLs Manually</h3>
+                            <p class="text-sm" style="margin-bottom: 0.75rem;">Separate targets by new lines, commas, or spaces.</p>
+                            <textarea id="manual-ips" class="modern-textarea" rows="4" placeholder="192.168.1.1&#10;192.168.1.2, 192.168.1.3&#10;10.0.0.5"></textarea>
+                        </div>
+                        <div style="display: flex; flex-wrap: wrap; gap: 0.85rem; align-items: flex-end; margin-top: 1rem;">
+                            <div>
+                                <label for="concurrency-input" class="text-sm" style="display: block; margin-bottom: 0.35rem;">Parallel Scans</label>
+                                <input type="number" id="concurrency-input" class="modern-input" min="1" max="50" value="3" style="width: 120px;">
+                            </div>
+                            <button class="btn btn-primary" id="start-manual-btn" type="button">Start Manual Scan</button>
+                        </div>
                     </div>
                 </div>
 
-                <div class="scan-type-selector">
-                    <h3 style="margin-bottom: 0.5rem; color: var(--text-primary); font-size: 1.1rem;">Automator Scan Type</h3>
-                    <p style="margin-bottom: 1rem; color: var(--text-secondary); font-size: 0.9rem;">Select the scan type to execute against targets:</p>
-                    <select id="scan-type">
-                        <option value="port" selected>Port - Shows all open ports (~15 seconds)</option>
-                        <option value="script">Script - Runs script scan on found ports (~5 mins)</option>
-                        <option value="full">Full - Full range port scan & script scan (~5-10 mins)</option>
-                        <option value="udp">UDP - Runs UDP scan (requires sudo) (~5 mins)</option>
-                        <option value="vulns">Vulns - CVE scan & Vuln scripts (~5-15 mins)</option>
-                        <option value="recon">Recon - Suggests & executes recon commands</option>
-                        <option value="all">All - Runs all scans (~20-30 mins)</option>
-                        <option value="network">Network - Active hosts in subnet (~15 seconds)</option>
+                <div style="margin-top: 1.5rem; padding-top: 1.35rem; border-top: 1px solid var(--glass-border);">
+                    <h3>Automator Scan Type</h3>
+                    <p class="text-sm" style="margin-bottom: 0.65rem;">Select the scan profile to execute against targets:</p>
+                    <select id="scan-type" class="modern-select" style="max-width: 520px;">
+                        <option value="port" selected>Port — Shows all open ports (~15 seconds)</option>
+                        <option value="script">Script — Runs script scan on found ports (~5 mins)</option>
+                        <option value="full">Full — Full range port scan & script scan (~5-10 mins)</option>
+                        <option value="udp">UDP — Runs UDP scan (requires sudo) (~5 mins)</option>
+                        <option value="vulns">Vulns — CVE scan & Vuln scripts (~5-15 mins)</option>
+                        <option value="recon">Recon — Suggests & executes recon commands</option>
+                        <option value="all">All — Runs all scans (~20-30 mins)</option>
+                        <option value="network">Network — Active hosts in subnet (~15 seconds)</option>
                     </select>
-                    <p id="scan-type-desc" class="scan-type-desc">Port Scan: Quickly discovers all open TCP ports on the host.</p>
+                    <p id="scan-type-desc" class="text-sm" style="margin-top: 0.6rem;">Port Scan: Quickly discovers all open TCP ports on the host.</p>
                 </div>
-                
+
                 <div id="upload-error" class="error-msg hidden"></div>
 
-                <div id="saved-jobs-panel" class="hidden" style="margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid rgba(255,255,255,0.1);">
-                    <h3 style="margin-bottom: 0.75rem; color: var(--accent-blue); font-size: 1.05rem;">Saved / Interrupted Scans (Power-Cut Recovery)</h3>
+                <div id="saved-jobs-panel" class="hidden" style="margin-top: 1.75rem; padding-top: 1.35rem; border-top: 1px solid var(--glass-border);">
+                    <h3 style="color: var(--accent-blue);">Saved / Interrupted Scans (Power-Cut Recovery)</h3>
                     <div id="saved-jobs-list" class="queue-list"></div>
                 </div>
             </section>
 
-            <!-- Progress Section -->
             <section class="glass-panel hidden" id="progress-section">
                 <h2>Scanning in Progress</h2>
+                <div id="request-id-tabs" class="live-tabs hidden" style="margin-bottom: 1rem;"></div>
                 <div class="progress-info">
                     <span id="scan-status-text">Initializing...</span>
-                    <span id="scan-count">0 / 0</span>
+                    <span id="scan-count" class="mono">0 / 0</span>
                 </div>
-                <div class="progress-bar-container" style="margin-bottom: 1.5rem;">
+                <div class="progress-bar-container" style="margin-bottom: 1.35rem;">
                     <div class="progress-bar" id="progress-bar-fill"></div>
                 </div>
-                <div class="action-buttons flex-between" id="scan-actions" style="justify-content: flex-start; gap: 1rem;">
-                    <button class="btn btn-sm" id="pause-btn" style="background: rgba(210, 153, 34, 0.2); border-color: rgba(210, 153, 34, 0.5);">Pause Scan</button>
-                    <button class="btn btn-sm hidden" id="resume-btn" style="background: rgba(46, 160, 67, 0.2); border-color: rgba(46, 160, 67, 0.5);">Resume Scan</button>
-                    <button class="btn btn-sm" id="skip-btn" style="background: rgba(136, 146, 176, 0.2); border-color: rgba(136, 146, 176, 0.5);">Skip Active IP</button>
-                    <button class="btn btn-sm" id="live-btn" style="background: rgba(136, 146, 176, 0.2); border-color: rgba(136, 146, 176, 0.5);">Live CLI View</button>
-                    <button class="btn btn-sm" id="troubleshoot-btn" style="background: rgba(88, 166, 255, 0.2); border-color: rgba(88, 166, 255, 0.5);">Troubleshoot Scan</button>
-                    <button class="btn btn-sm" id="abort-btn" style="background: rgba(248, 81, 73, 0.2); border-color: rgba(248, 81, 73, 0.5);">Abort Scan</button>
+                <div class="action-buttons flex-between" id="scan-actions" style="justify-content: flex-start; gap: 0.65rem; flex-wrap: wrap;">
+                    <button class="btn-sm" id="pause-btn" style="background: rgba(251, 191, 36, 0.16); border-color: rgba(251, 191, 36, 0.45);">Pause Scan</button>
+                    <button class="btn-sm hidden" id="resume-btn" style="background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.45);">Resume Scan</button>
+                    <button class="btn-sm" id="skip-btn">Skip Active IP</button>
+                    <button class="btn-sm" id="live-btn">Live CLI View</button>
+                    <button class="btn-sm" id="troubleshoot-btn" style="background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45);">Troubleshoot Scan</button>
+                    <button class="btn-sm" id="abort-btn" style="background: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.45);">Abort Scan</button>
                     <div style="display: inline-flex; align-items: center; gap: 0.45rem; margin-left: auto;">
-                        <label for="live-concurrency-input" style="font-size: 0.85rem; color: var(--text-secondary);">Parallel:</label>
-                        <input type="number" id="live-concurrency-input" min="1" max="50" value="3" style="width: 68px; padding: 0.35rem 0.5rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.3); color: #fff;">
-                        <button class="btn btn-sm" id="update-concurrency-btn" type="button" style="background: rgba(88, 166, 255, 0.2); border-color: rgba(88, 166, 255, 0.5);">Apply</button>
+                        <label for="live-concurrency-input" class="text-sm">Parallel:</label>
+                        <input type="number" id="live-concurrency-input" class="modern-input" min="1" max="50" value="3" style="width: 68px; padding: 0.35rem 0.5rem;">
+                        <button class="btn-sm" id="update-concurrency-btn" type="button" style="background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.45);">Apply</button>
                     </div>
                 </div>
 
@@ -161,17 +154,16 @@
                 </div>
             </section>
 
-            <!-- Results Section -->
             <section class="glass-panel hidden" id="results-section">
                 <div class="flex-between" style="flex-wrap: wrap; gap: 0.75rem;">
-                    <h2>Scan Results</h2>
+                    <h2 style="margin-bottom: 0;">Scan Results</h2>
                     <div class="bulk-actions-bar">
-                        <label id="zip-splitter-wrap" class="hidden" style="display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer; margin-right: 0.25rem;">
+                        <label id="zip-splitter-wrap" class="hidden text-sm" style="display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; margin-right: 0.25rem;">
                             <input type="checkbox" id="zip-splitter-toggle"> Zip Splitter (5 MB max)
                         </label>
-                        <button class="btn btn-sm hidden" id="download-bulk-html-btn" style="background: rgba(88, 166, 255, 0.2); border-color: rgba(88, 166, 255, 0.5);">Download Selected HTML (.zip)</button>
-                        <button class="btn btn-sm hidden" id="download-bulk-png-btn" style="background: rgba(137, 87, 229, 0.25); border-color: rgba(137, 87, 229, 0.55);">Download PNGs (.zip)</button>
-                        <button class="btn btn-sm hidden" id="download-bulk-png-sep-btn" style="background: rgba(46, 160, 67, 0.2); border-color: rgba(46, 160, 67, 0.5);">Download PNGs (Separate)</button>
+                        <button class="btn-sm hidden" id="download-bulk-html-btn" style="background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45);">Download Selected HTML (.zip)</button>
+                        <button class="btn-sm hidden" id="download-bulk-png-btn" style="background: rgba(129, 140, 248, 0.2); border-color: rgba(129, 140, 248, 0.5);">Download PNGs (.zip)</button>
+                        <button class="btn-sm hidden" id="download-bulk-png-sep-btn" style="background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.45);">Download PNGs (Separate)</button>
                         <button class="btn btn-success hidden" id="download-btn">Download CSV Report</button>
                     </div>
                 </div>
@@ -186,62 +178,55 @@
                                 <th>Action</th>
                             </tr>
                         </thead>
-                        <tbody id="results-body">
-                            <!-- Rows inserted here -->
-                        </tbody>
+                        <tbody id="results-body"></tbody>
                     </table>
                 </div>
             </section>
         </main>
     </div>
 
-    <footer class="text-center" style="margin-top: 2rem; padding: 1rem; color: var(--text-secondary); font-size: 0.875rem;">
+    <footer class="text-center text-sm" style="padding: 1rem 1rem 2rem;">
         &copy; Copyright at Vedant Patil
     </footer>
 
-    <!-- Modal for Raw Output -->
     <div class="modal hidden" id="raw-modal">
         <div class="modal-content glass-panel">
             <div class="modal-header">
                 <h3>Raw Output Details</h3>
                 <button class="close-btn" id="close-modal">&times;</button>
             </div>
-            <div class="command-line">
-                <code>$ <span id="modal-command"></span></code>
-            </div>
+            <div class="command-line"><code>$ <span id="modal-command"></span></code></div>
             <pre class="terminal" id="modal-output"></pre>
         </div>
     </div>
 
-    <!-- Troubleshooting Modal -->
     <div class="modal hidden" id="ts-modal">
-        <div class="modal-content glass-panel" style="max-width: 500px;">
+        <div class="modal-content glass-panel" style="max-width: 520px;">
             <div class="modal-header">
                 <h3>Mid-Scan Diagnostics</h3>
                 <button class="close-btn" id="close-ts-modal">&times;</button>
             </div>
-            <div style="margin-top: 1rem;">
+            <div>
                 <p><strong>Active Target:</strong> <span id="ts-target">N/A</span></p>
                 <p><strong>Elapsed Time:</strong> <span id="ts-elapsed">0</span> seconds</p>
                 <div style="margin-top: 1rem;">
-                    <span id="ts-diagnostic" class="badge badge-info" style="display:inline-block; text-align: left; white-space: normal; line-height: 1.4; padding:0.5rem;">Waiting...</span>
+                    <span id="ts-diagnostic" class="badge badge-info" style="display:inline-block; text-align: left; white-space: normal; line-height: 1.4; padding:0.5rem 0.75rem;">Waiting...</span>
                 </div>
             </div>
-            <div style="margin-top: 2rem; display: flex; justify-content: flex-end; gap: 1rem;">
+            <div style="margin-top: 1.5rem; display: flex; justify-content: flex-end; gap: 1rem;">
                 <button class="btn btn-primary" id="ts-restart-btn">Force Restart Current IP</button>
             </div>
         </div>
     </div>
 
-    <!-- Live CLI Modal -->
     <div class="modal hidden" id="live-modal">
-        <div class="modal-content glass-panel" style="max-width: 800px; width: 90%;">
+        <div class="modal-content glass-panel" style="max-width: 860px; width: 92%;">
             <div class="modal-header">
                 <h3>Live Console Output</h3>
                 <button class="close-btn" id="close-live-modal">&times;</button>
             </div>
             <div id="live-tabs" class="live-tabs"></div>
-            <pre class="terminal" id="live-output" style="height: 400px; overflow-y: auto; background: #000; color: #0f0; margin-top: 1rem; padding: 1rem; white-space: pre-wrap; font-size: 0.9rem;">Waiting for output...</pre>
+            <pre class="terminal" id="live-output" style="height: 400px; background: #04070d; color: #34d399; margin-top: 1rem;">Waiting for output...</pre>
         </div>
     </div>
 

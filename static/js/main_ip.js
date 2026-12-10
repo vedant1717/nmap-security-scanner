@@ -183,8 +183,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function handleFile(file) {
         uploadError.classList.add('hidden');
-        if (!file.name.toLowerCase().endsWith('.csv')) {
-            showError("Please upload a CSV file.");
+        const lower = file.name.toLowerCase();
+        if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
+            showError("Please upload a CSV or Excel (.xlsx) file.");
             return;
         }
 
@@ -291,6 +292,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 scanDataStore[key] = res;
                 
                 const tr = document.createElement('tr');
+                tr.dataset.requestId = res.request_id || '';
 
                 const checkTd = document.createElement('td');
                 const cb = document.createElement('input');
@@ -301,7 +303,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 // IP
                 const targetTd = document.createElement('td');
-                targetTd.innerHTML = `<strong>${res.ip}</strong>`;
+                const reqBadge = res.request_id ? `<div><span class="badge badge-info" style="font-size:0.72rem;">${res.request_id}</span></div>` : '';
+                const linkedLine = res.linked_info ? `<div class="text-sm" style="color: var(--accent-blue);">${res.linked_info}</div>` : '';
+                targetTd.innerHTML = `${reqBadge}<strong>${res.ip}</strong>${linkedLine}`;
                 
                 // Accessibility Badge Mapping
                 const accTd = document.createElement('td');
@@ -347,6 +351,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 resultsBody.appendChild(tr);
             }
+        }
+        if (window.ScanQueueUI) {
+            ScanQueueUI.applyRequestIdFilter(data, scanCount, progressBar, resultsBody, pollOnce);
         }
     }
 

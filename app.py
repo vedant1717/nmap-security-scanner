@@ -7,11 +7,12 @@ import time
 import threading
 import re
 import zipfile
+from urllib.parse import urlparse
 from functools import wraps
 from flask import Flask, request, jsonify, render_template, send_file, session, redirect, url_for, flash
 from werkzeug.utils import secure_filename
 from werkzeug.security import check_password_hash
-from scanner import scan_ip, scan_all_ports, scan_ip_accessibility, scan_nmap_automator
+from scanner import scan_ip, scan_all_ports, scan_ip_accessibility, scan_nmap_automator, scan_gobuster_dirs
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -39,6 +40,8 @@ scan_jobs = {}
 MAX_PARALLEL_SCANS = 50
 _prev_cpu_times = None
 _cpu_lock = threading.Lock()
+_prev_net_bytes = None
+_net_lock = threading.Lock()
 
 
 def get_system_resources():
@@ -119,14 +122,150 @@ def get_system_resources():
     except Exception:
         pass
 
-    active_scans = sum(len(j.get('active_targets', {})) for j in scan_jobs.values() if j.get('status') == 'running')
+    daemons = []
+    now = time.time()
+    running_jobs = [j for j in list(scan_jobs.values()) if j.get('status') == 'running']
+    for j in running_jobs:
+        lock = j.get('_lock')
+        if lock:
+            with lock:
+                items = list(j.get('active_targets', {}).values())
+        else:
+            items = list(j.get('active_targets', {}).values())
+        for ctx in items:
+            proc = ctx.get('current_process')
+            pid = proc.pid if proc is not None else None
+            elapsed = int(now - ctx.get('start_time', now))
+            paused = bool(ctx.get('paused'))
+            if paused:
+                health = 'paused'
+            elif elapsed > 180:
+                health = 'critical'
+            elif elapsed > 60:
+                health = 'warning'
+            else:
+                health = 'healthy'
+            daemons.append({
+                'pid': pid,
+                'target': ctx.get('target', ''),
+                'type': j.get('type', 'service'),
+                'elapsed': elapsed,
+                'health': health,
+            })
+
+    # Network throughput (KB/s)
+    global _prev_net_bytes
+    rx_kbps = 0.0
+    tx_kbps = 0.0
+    rx_total_mb = 0.0
+    tx_total_mb = 0.0
+    try:
+        rx_bytes, tx_bytes = None, None
+        if os.name == 'nt':
+            import subprocess
+            out = subprocess.check_output(['netstat', '-e'], text=True, timeout=2)
+            for line in out.splitlines():
+                if line.strip().startswith('Bytes'):
+                    parts = line.split()
+                    if len(parts) >= 3:
+                        rx_bytes = int(parts[1])
+                        tx_bytes = int(parts[2])
+                    break
+        else:
+            with open('/proc/net/dev', 'r', encoding='utf-8') as f:
+                rx_sum, tx_sum = 0, 0
+                for line in f.readlines()[2:]:
+                    if ':' not in line:
+                        continue
+                    iface, rest = line.split(':', 1)
+                    if iface.strip() == 'lo':
+                        continue
+                    cols = rest.split()
+                    if len(cols) >= 9:
+                        rx_sum += int(cols[0])
+                        tx_sum += int(cols[8])
+                rx_bytes, tx_bytes = rx_sum, tx_sum
+
+        if rx_bytes is not None and tx_bytes is not None:
+            rx_total_mb = round(rx_bytes / (1024 * 1024), 1)
+            tx_total_mb = round(tx_bytes / (1024 * 1024), 1)
+            with _net_lock:
+                if _prev_net_bytes is not None:
+                    prev_rx, prev_tx, prev_t = _prev_net_bytes
+                    dt = max(0.2, now - prev_t)
+                    rx_kbps = round(max(0.0, (rx_bytes - prev_rx) / 1024.0 / dt), 1)
+                    tx_kbps = round(max(0.0, (tx_bytes - prev_tx) / 1024.0 / dt), 1)
+                _prev_net_bytes = (rx_bytes, tx_bytes, now)
+    except Exception:
+        pass
+
+    # Scan speed & ETA across active jobs (or latest job)
+    total_targets = sum(j.get('total', 0) for j in running_jobs)
+    completed_targets = sum(j.get('completed', 0) for j in running_jobs)
+    remaining_targets = max(0, total_targets - completed_targets)
+    targets_per_min = 0.0
+    eta_seconds = None
+    if running_jobs and completed_targets > 0:
+        earliest_start = min(j.get('created_at', now) for j in running_jobs)
+        elapsed_mins = max(0.05, (now - earliest_start) / 60.0)
+        targets_per_min = round(completed_targets / elapsed_mins, 1)
+        if targets_per_min > 0:
+            eta_seconds = int((remaining_targets / targets_per_min) * 60)
+
+    # Live findings summary across running jobs (fallback to most recent job)
+    summary_jobs = running_jobs if running_jobs else sorted(
+        scan_jobs.values(), key=lambda x: x.get('updated_at', x.get('created_at', 0)), reverse=True
+    )[:1]
+    findings_summary = {
+        'accessible_clean': 0,
+        'open_ports': 0,
+        'dns_failed': 0,
+        'critical': 0,
+        'aborted_skipped': 0,
+    }
+    for j in summary_jobs:
+        lock = j.get('_lock')
+        if lock:
+            with lock:
+                res_list = list(j.get('results', []))
+        else:
+            res_list = list(j.get('results', []))
+        for r in res_list:
+            text_blob = " ".join(str(r.get(k, '')) for k in ('service', 'findings', 'open_ports', 'accessibility'))
+            upper_blob = text_blob.upper()
+            if 'ABORTED' in upper_blob or 'SKIPPED' in upper_blob:
+                findings_summary['aborted_skipped'] += 1
+            elif 'FAILED TO RESOLVE' in upper_blob or 'DNS RESOLUTION FAILED' in upper_blob:
+                findings_summary['dns_failed'] += 1
+            elif any(k in upper_blob for k in ('CRITICAL', 'VULNERABLE', 'CVE-', 'EXPIRED')):
+                findings_summary['critical'] += 1
+            elif r.get('open_ports') and 'NO OPEN PORTS' not in upper_blob and 'DOWN' not in upper_blob and 'ERROR' not in upper_blob:
+                findings_summary['open_ports'] += 1
+            elif 'ACCESSIBLE' in upper_blob or 'NO ISSUES FOUND' in upper_blob:
+                findings_summary['accessible_clean'] += 1
+
     return {
         'cpu_percent': cpu_percent,
         'ram_percent': ram_percent,
         'ram_used_gb': ram_used_gb,
         'ram_total_gb': ram_total_gb,
         'cpu_cores': cpu_cores,
-        'active_scans': active_scans,
+        'active_scans': len(daemons),
+        'daemons': daemons,
+        'network': {
+            'rx_kbps': rx_kbps,
+            'tx_kbps': tx_kbps,
+            'rx_total_mb': rx_total_mb,
+            'tx_total_mb': tx_total_mb,
+        },
+        'speed_eta': {
+            'completed': completed_targets,
+            'total': total_targets,
+            'remaining': remaining_targets,
+            'targets_per_min': targets_per_min,
+            'eta_seconds': eta_seconds,
+        },
+        'findings_summary': findings_summary,
     }
 
 
@@ -269,6 +408,134 @@ def parse_service_targets(targets_text, default_ports='443'):
     return targets
 
 
+def clean_url_domain(raw_url):
+    """Strip http/https, paths, query strings, and ports to extract a clean domain/host for Nmap."""
+    if not raw_url:
+        return ''
+    val = str(raw_url).strip()
+    if not val:
+        return ''
+    if '://' not in val:
+        val_for_parse = 'http://' + val
+    else:
+        val_for_parse = val
+    try:
+        parsed = urlparse(val_for_parse)
+        host = parsed.hostname or ''
+        if host:
+            return host.strip().lower()
+    except Exception:
+        pass
+    # Fallback: strip scheme and path manually
+    val = re.sub(r'^https?://', '', val, flags=re.IGNORECASE)
+    val = val.split('/')[0].split('?')[0].split('#')[0].split(':')[0].strip().lower()
+    return val
+
+
+def _extract_targets_from_rows(rows, ip_idx, url_idx, port_idx, req_id, require_port, default_ports):
+    """Extract deduplicated IP and URL targets, linking matching IPs and URLs."""
+    ip_to_urls = {}
+    url_to_ips = {}
+    ordered_entries = []  # list of ('ip'|'url', host, port)
+    seen_keys = set()
+
+    for row in rows:
+        raw_ip = str(row[ip_idx]).strip() if (ip_idx is not None and ip_idx < len(row) and row[ip_idx] is not None) else ''
+        raw_url = str(row[url_idx]).strip() if (url_idx is not None and url_idx < len(row) and row[url_idx] is not None) else ''
+        domain = clean_url_domain(raw_url)
+
+        port_val = ''
+        if require_port:
+            if port_idx is not None and port_idx < len(row) and row[port_idx] is not None:
+                port_val = str(row[port_idx]).strip()
+            if not port_val:
+                port_val = default_ports or '443'
+
+        if raw_ip and domain:
+            ip_to_urls.setdefault(raw_ip, [])
+            if domain not in ip_to_urls[raw_ip]:
+                ip_to_urls[raw_ip].append(domain)
+            url_to_ips.setdefault(domain, [])
+            if raw_ip not in url_to_ips[domain]:
+                url_to_ips[domain].append(raw_ip)
+
+        if raw_ip:
+            key = ('ip', raw_ip, port_val if require_port else '')
+            if key not in seen_keys:
+                seen_keys.add(key)
+                ordered_entries.append(('ip', raw_ip, port_val))
+
+        if domain and domain != raw_ip.lower():
+            key = ('url', domain, port_val if require_port else '')
+            if key not in seen_keys:
+                seen_keys.add(key)
+                ordered_entries.append(('url', domain, port_val))
+
+    targets = []
+    for kind, host, port_val in ordered_entries:
+        linked_info = ''
+        if kind == 'ip' and host in ip_to_urls:
+            linked_info = f"For URL(s): {', '.join(ip_to_urls[host])}"
+        elif kind == 'url' and host in url_to_ips:
+            linked_info = f"IP: {', '.join(url_to_ips[host])}"
+
+        item = {'ip': host, 'request_id': req_id, 'linked_info': linked_info}
+        if require_port:
+            item['port'] = port_val
+        targets.append(item)
+    return targets
+
+
+def parse_uploaded_targets(filepath, require_port=False, default_ports='443'):
+    """Parse targets from a CSV or multi-sheet Excel (.xlsx) file.
+    Only IP and URL (and Port for service scans) columns are considered; duplicates are removed
+    and matching IP <-> URL relationships are linked.
+    """
+    ext = os.path.splitext(filepath)[1].lower()
+    targets = []
+
+    if ext == '.xlsx':
+        import openpyxl
+        wb = openpyxl.load_workbook(filepath, read_only=True, data_only=True)
+        try:
+            for sheet_name in wb.sheetnames:
+                ws = wb[sheet_name]
+                rows_iter = ws.iter_rows(values_only=True)
+                header = next(rows_iter, None)
+                if not header:
+                    continue
+                headers = [str(h).strip() if h is not None else '' for h in header]
+                ip_idx = next((i for i, h in enumerate(headers) if h.lower() == 'ip' or 'ip' in h.lower()), None)
+                url_idx = next((i for i, h in enumerate(headers) if h.lower() == 'url' or 'url' in h.lower() or 'domain' in h.lower()), None)
+                port_idx = next((i for i, h in enumerate(headers) if 'port' in h.lower()), None)
+                if ip_idx is None and url_idx is None:
+                    continue
+                req_id = sheet_name.strip()
+                sheet_rows = [row for row in rows_iter if row]
+                targets.extend(_extract_targets_from_rows(
+                    sheet_rows, ip_idx, url_idx, port_idx, req_id, require_port, default_ports
+                ))
+        finally:
+            wb.close()
+        return targets
+
+    with open(filepath, 'r', encoding='utf-8') as f:
+        reader = csv.reader(f)
+        header = next(reader, None)
+        if not header:
+            return []
+        headers = [h.strip() for h in header]
+        ip_idx = next((i for i, h in enumerate(headers) if h.lower() == 'ip' or 'ip' in h.lower()), None)
+        url_idx = next((i for i, h in enumerate(headers) if h.lower() == 'url' or 'url' in h.lower() or 'domain' in h.lower()), None)
+        port_idx = next((i for i, h in enumerate(headers) if 'port' in h.lower()), None)
+        if ip_idx is None and url_idx is None:
+            return []
+        targets.extend(_extract_targets_from_rows(
+            list(reader), ip_idx, url_idx, port_idx, '', require_port, default_ports
+        ))
+    return targets
+
+
 def run_parallel_job(job_id, targets, scan_fn, result_builder, target_key_fn, resume=False):
     """Execute target scans in parallel up to job['concurrency'] workers."""
     job = scan_jobs[job_id]
@@ -276,8 +543,19 @@ def run_parallel_job(job_id, targets, scan_fn, result_builder, target_key_fn, re
 
     if not resume:
         with lock:
+            def _make_label(t):
+                base = target_key_fn(t)
+                req_id = t.get('request_id', '')
+                linked = t.get('linked_info', '')
+                parts = []
+                if req_id:
+                    parts.append(f"[{req_id}]")
+                parts.append(base)
+                if linked:
+                    parts.append(f"({linked})")
+                return " ".join(parts)
             job['upcoming_targets'] = [
-                {'id': f"t{idx}", 'label': target_key_fn(t), 'target': t}
+                {'id': f"t{idx}", 'label': _make_label(t), 'target': t}
                 for idx, t in enumerate(targets, start=1)
             ]
     save_job_state(job_id)
@@ -337,6 +615,8 @@ def run_parallel_job(job_id, targets, scan_fn, result_builder, target_key_fn, re
 
                         formatted = result_builder(target, result)
                         formatted['id'] = target_id
+                        formatted['request_id'] = target.get('request_id', '')
+                        formatted['linked_info'] = target.get('linked_info', '')
                         with lock:
                             job['results'].append(formatted)
                             job['completed'] += 1
@@ -421,6 +701,11 @@ def ip_scan_page():
 def automator_scan_page():
     return render_template('automator_scan.html')
 
+@app.route('/gobuster')
+@login_required
+def gobuster_scan_page():
+    return render_template('gobuster_scan.html')
+
 @app.route('/api/upload', methods=['POST'])
 @login_required
 def upload_csv():
@@ -435,30 +720,24 @@ def upload_csv():
             return jsonify({'error': 'No valid IP targets provided.'}), 400
     else:
         if 'file' not in request.files:
-            return jsonify({'error': 'Please upload a CSV file or enter targets manually.'}), 400
+            return jsonify({'error': 'Please upload a CSV/Excel file or enter targets manually.'}), 400
         file = request.files['file']
         if file.filename == '':
             return jsonify({'error': 'No selected file'}), 400
-        if not file.filename.endswith('.csv'):
-            return jsonify({'error': 'Invalid file format. Please upload a CSV file.'}), 400
+        if not file.filename.lower().endswith(('.csv', '.xlsx')):
+            return jsonify({'error': 'Invalid file format. Please upload a .csv or .xlsx file.'}), 400
 
         filename = secure_filename(file.filename)
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         file.save(filepath)
 
         try:
-            with open(filepath, 'r', encoding='utf-8') as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    ip_col = next((k for k in row.keys() if 'ip' in k.lower()), None)
-                    port_col = next((k for k in row.keys() if 'port' in k.lower()), None)
-                    if ip_col and port_col and row[ip_col].strip():
-                        targets.append({'ip': row[ip_col].strip(), 'port': row[port_col].strip()})
+            targets = parse_uploaded_targets(filepath, require_port=True, default_ports=default_ports)
         except Exception as e:
-            return jsonify({'error': f"Failed to parse CSV: {str(e)}"}), 400
+            return jsonify({'error': f"Failed to parse file: {str(e)}"}), 400
 
         if not targets:
-            return jsonify({'error': 'Could not find "IP" and "Port" columns in CSV.'}), 400
+            return jsonify({'error': 'Could not find "IP" (and "Port") columns in uploaded file.'}), 400
 
     job_id = str(uuid.uuid4())
     scan_jobs[job_id] = {
@@ -512,29 +791,24 @@ def upload_ports_csv():
             return jsonify({'error': 'No valid IP targets provided.'}), 400
     else:
         if 'file' not in request.files:
-            return jsonify({'error': 'Please upload a CSV file or enter targets manually.'}), 400
+            return jsonify({'error': 'Please upload a CSV/Excel file or enter targets manually.'}), 400
         file = request.files['file']
         if file.filename == '':
             return jsonify({'error': 'No selected file'}), 400
-        if not file.filename.endswith('.csv'):
-            return jsonify({'error': 'Invalid file format. Please upload a CSV file.'}), 400
+        if not file.filename.lower().endswith(('.csv', '.xlsx')):
+            return jsonify({'error': 'Invalid file format. Please upload a .csv or .xlsx file.'}), 400
 
         filename = secure_filename(file.filename)
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         file.save(filepath)
 
         try:
-            with open(filepath, 'r', encoding='utf-8') as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    ip_col = next((k for k in row.keys() if 'ip' in k.lower()), None)
-                    if ip_col and row[ip_col].strip():
-                        targets.append({'ip': row[ip_col].strip()})
+            targets = parse_uploaded_targets(filepath, require_port=False)
         except Exception as e:
-            return jsonify({'error': f"Failed to parse CSV: {str(e)}"}), 400
+            return jsonify({'error': f"Failed to parse file: {str(e)}"}), 400
 
         if not targets:
-            return jsonify({'error': 'Could not find "IP" column in CSV.'}), 400
+            return jsonify({'error': 'Could not find "IP" column in uploaded file.'}), 400
 
     timing = request.form.get('timing', 'None')
     ports = request.form.get('ports', '')
@@ -590,29 +864,24 @@ def upload_ip_csv():
             return jsonify({'error': 'No valid IP targets provided.'}), 400
     else:
         if 'file' not in request.files:
-            return jsonify({'error': 'Please upload a CSV file or enter targets manually.'}), 400
+            return jsonify({'error': 'Please upload a CSV/Excel file or enter targets manually.'}), 400
         file = request.files['file']
         if file.filename == '':
             return jsonify({'error': 'No selected file'}), 400
-        if not file.filename.endswith('.csv'):
-            return jsonify({'error': 'Invalid file format. Please upload a CSV file.'}), 400
+        if not file.filename.lower().endswith(('.csv', '.xlsx')):
+            return jsonify({'error': 'Invalid file format. Please upload a .csv or .xlsx file.'}), 400
 
         filename = secure_filename(file.filename)
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         file.save(filepath)
 
         try:
-            with open(filepath, 'r', encoding='utf-8') as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    ip_col = next((k for k in row.keys() if 'ip' in k.lower()), None)
-                    if ip_col and row[ip_col].strip():
-                        targets.append({'ip': row[ip_col].strip()})
+            targets = parse_uploaded_targets(filepath, require_port=False)
         except Exception as e:
-            return jsonify({'error': f"Failed to parse CSV: {str(e)}"}), 400
+            return jsonify({'error': f"Failed to parse file: {str(e)}"}), 400
 
         if not targets:
-            return jsonify({'error': 'Could not find "IP" column in CSV.'}), 400
+            return jsonify({'error': 'Could not find "IP" column in uploaded file.'}), 400
 
     job_id = str(uuid.uuid4())
     scan_jobs[job_id] = {
@@ -663,29 +932,24 @@ def upload_automator_csv():
             return jsonify({'error': 'No valid IP targets provided.'}), 400
     else:
         if 'file' not in request.files:
-            return jsonify({'error': 'Please upload a CSV file or enter targets manually.'}), 400
+            return jsonify({'error': 'Please upload a CSV/Excel file or enter targets manually.'}), 400
         file = request.files['file']
         if file.filename == '':
             return jsonify({'error': 'No selected file'}), 400
-        if not file.filename.endswith('.csv'):
-            return jsonify({'error': 'Invalid file format. Please upload a CSV file.'}), 400
+        if not file.filename.lower().endswith(('.csv', '.xlsx')):
+            return jsonify({'error': 'Invalid file format. Please upload a .csv or .xlsx file.'}), 400
 
         filename = secure_filename(file.filename)
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         file.save(filepath)
 
         try:
-            with open(filepath, 'r', encoding='utf-8') as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    ip_col = next((k for k in row.keys() if 'ip' in k.lower()), None)
-                    if ip_col and row[ip_col].strip():
-                        targets.append({'ip': row[ip_col].strip()})
+            targets = parse_uploaded_targets(filepath, require_port=False)
         except Exception as e:
-            return jsonify({'error': f"Failed to parse CSV: {str(e)}"}), 400
+            return jsonify({'error': f"Failed to parse file: {str(e)}"}), 400
 
         if not targets:
-            return jsonify({'error': 'Could not find "IP" column in CSV.'}), 400
+            return jsonify({'error': 'Could not find "IP" column in uploaded file.'}), 400
 
     scan_type = request.form.get('scan_type', 'port')
 
@@ -725,6 +989,109 @@ def process_automator_scans(job_id, targets, scan_type, resume=False):
         target_key_fn=lambda target: target['ip'],
         resume=resume,
     )
+
+@app.route('/api/upload_gobuster', methods=['POST'])
+@login_required
+def upload_gobuster():
+    targets = []
+    targets_text = request.form.get('targets_text', '').strip()
+    concurrency = parse_concurrency(request.form.get('concurrency', 1))
+    extensions = request.form.get('extensions', '').strip()
+    status_codes = request.form.get('status_codes', '200,204,301,302,307,401,403').strip()
+    try:
+        threads = max(1, min(int(request.form.get('threads', 10)), 40))
+    except (TypeError, ValueError):
+        threads = 10
+
+    wordlist_path = ''
+    if 'wordlist_file' in request.files and request.files['wordlist_file'].filename:
+        wf = request.files['wordlist_file']
+        wname = secure_filename(f"wl_{uuid.uuid4().hex[:8]}_{wf.filename}")
+        wordlist_path = os.path.join(app.config['UPLOAD_FOLDER'], wname)
+        wf.save(wordlist_path)
+    else:
+        preset_name = secure_filename(request.form.get('wordlist_preset', 'seclists_common.txt'))
+        preset_candidate = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wordlists', preset_name)
+        if os.path.isfile(preset_candidate):
+            wordlist_path = preset_candidate
+
+    if targets_text:
+        targets = parse_ip_targets(targets_text)
+        if not targets:
+            return jsonify({'error': 'No valid IP or URL targets provided.'}), 400
+    else:
+        if 'file' not in request.files:
+            return jsonify({'error': 'Please upload a CSV/Excel file or enter targets manually.'}), 400
+        file = request.files['file']
+        if file.filename == '':
+            return jsonify({'error': 'No selected file'}), 400
+        if not file.filename.lower().endswith(('.csv', '.xlsx')):
+            return jsonify({'error': 'Invalid file format. Please upload a .csv or .xlsx file.'}), 400
+
+        filename = secure_filename(file.filename)
+        filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        file.save(filepath)
+
+        try:
+            targets = parse_uploaded_targets(filepath, require_port=False)
+        except Exception as e:
+            return jsonify({'error': f"Failed to parse file: {str(e)}"}), 400
+
+        if not targets:
+            return jsonify({'error': 'Could not find "IP" or "URL" column in uploaded file.'}), 400
+
+    job_id = str(uuid.uuid4())
+    scan_jobs[job_id] = {
+        'job_id': job_id,
+        'type': 'gobuster',
+        'status': 'running',
+        'total': len(targets),
+        'completed': 0,
+        'results': [],
+        'wordlist_path': wordlist_path,
+        'extensions': extensions,
+        'threads': threads,
+        'status_codes': status_codes,
+        'concurrency': concurrency,
+        'created_at': time.time(),
+        'active_targets': {},
+        '_lock': threading.Lock(),
+    }
+
+    thread = threading.Thread(
+        target=process_gobuster_scans,
+        args=(job_id, targets, wordlist_path, extensions, threads, status_codes)
+    )
+    thread.start()
+
+    return jsonify({'job_id': job_id, 'concurrency': concurrency, 'message': 'Gobuster directory scan started successfully'})
+
+
+def process_gobuster_scans(job_id, targets, wordlist_path='', extensions='', threads=10, status_codes='200,204,301,302,307,401,403', resume=False):
+    run_parallel_job(
+        job_id,
+        targets,
+        scan_fn=lambda target, job, ctx: scan_gobuster_dirs(
+            target['ip'],
+            wordlist_path=wordlist_path,
+            extensions=extensions,
+            threads=threads,
+            status_codes=status_codes,
+            job=job,
+            target_ctx=ctx,
+        ),
+        result_builder=lambda target, result: {
+            'ip': target['ip'],
+            'accessible_dirs': result['accessible_dirs'],
+            'total_found': result.get('total_found', 0),
+            'findings': '\n'.join(result['findings']) if isinstance(result['findings'], list) else result['findings'],
+            'raw_output': result['raw_output'],
+            'command': result['command'],
+        },
+        target_key_fn=lambda target: target['ip'],
+        resume=resume,
+    )
+
 
 @app.route('/api/system_resources', methods=['GET'])
 @login_required
@@ -773,13 +1140,18 @@ def get_status(job_id):
                 {
                     'id': ctx.get('id', key),
                     'target': ctx['target'],
+                    'request_id': ctx.get('target_obj', {}).get('request_id', ''),
                     'paused': bool(ctx.get('paused')),
                     'elapsed': int(now - ctx['start_time']),
                 }
                 for key, ctx in job.get('active_targets', {}).items()
             ]
             upcoming_targets = [
-                {'id': item['id'], 'target': item['label']}
+                {
+                    'id': item['id'],
+                    'target': item['label'],
+                    'request_id': item.get('target', {}).get('request_id', ''),
+                }
                 for item in job.get('upcoming_targets', [])
             ]
             results_snapshot = list(job['results'])
@@ -926,6 +1298,11 @@ def resume_interrupted_job(job_id):
         thread = threading.Thread(target=process_ip_scans, args=(job_id, [], True))
     elif job_type == 'automator':
         thread = threading.Thread(target=process_automator_scans, args=(job_id, [], job.get('scan_type', 'port'), True))
+    elif job_type == 'gobuster':
+        thread = threading.Thread(
+            target=process_gobuster_scans,
+            args=(job_id, [], job.get('wordlist_path', ''), job.get('extensions', ''), job.get('threads', 10), job.get('status_codes', '200,204,301,302,307,401,403'), True)
+        )
     else:
         thread = threading.Thread(target=process_scans, args=(job_id, [], True))
     thread.start()
@@ -1507,6 +1884,20 @@ def _build_result_html(job_type, res):
                     if v_part and not v_part.startswith('|') and not v_part.startswith('_') and bool(re.search(r'\d', v_part)):
                         is_bad = True
             highlighted.append(f'<span style="color: #ff5555; font-weight: bold;">{line}</span>' if is_bad else line)
+    elif job_type == 'gobuster':
+        title = f"Gobuster Directory Scan - {ip}"
+        heading = f"Gobuster Directory Scan Result for {ip}"
+        filename = f"gobuster_{safe_ip}.html"
+        highlighted = []
+        for line in lines:
+            if '(Status: 200)' in line or '(Status: 204)' in line:
+                highlighted.append(f'<span style="color: #34d399; font-weight: bold;">{line}</span>')
+            elif '(Status: 301)' in line or '(Status: 302)' in line or '(Status: 307)' in line or '(Status: 401)' in line or '(Status: 403)' in line:
+                highlighted.append(f'<span style="color: #58a6ff; font-weight: bold;">{line}</span>')
+            elif 'CRITICAL' in line or 'ERROR:' in line:
+                highlighted.append(f'<span style="color: #ff5555; font-weight: bold;">{line}</span>')
+            else:
+                highlighted.append(line)
     else:
         port = res.get('port', '')
         safe_port = re.sub(r'[^A-Za-z0-9._\-]', '_', str(port))
@@ -1531,6 +1922,9 @@ def _build_result_html(job_type, res):
                         is_bad = True
             highlighted.append(f'<span style="color: #ff5555; font-weight: bold;">{line}</span>' if is_bad else line)
 
+    linked_info = res.get('linked_info', '')
+    linked_html = f'<p style="color:#58a6ff; font-size: 0.9em;">Linked: {html_lib.escape(linked_info)}</p>' if linked_info else ''
+
     final_html = f"""<!DOCTYPE html>
 <html>
 <head>
@@ -1542,6 +1936,7 @@ pre {{ white-space: pre-wrap; word-wrap: break-word; line-height: 1.4; }}
 </head>
 <body>
 <h2>{html_lib.escape(heading)}</h2>
+{linked_html}
 <p style="color:#8b949e; font-size: 0.9em;">Command: {cmd_escaped}</p>
 <hr style="border:1px solid #30363d; margin-bottom:20px;">
 <pre>
@@ -1581,13 +1976,19 @@ def download_bulk_html(job_id):
         used_names = {}
         for res in results:
             filename, html_content = _build_result_html(job_type, res)
-            if filename in used_names:
-                used_names[filename] += 1
+            req_id = res.get('request_id', '')
+            dedupe_key = f"{req_id}::{filename}"
+            if dedupe_key in used_names:
+                used_names[dedupe_key] += 1
                 base, ext = os.path.splitext(filename)
-                filename = f"{base}_{used_names[filename]}{ext}"
+                filename = f"{base}_{used_names[dedupe_key]}{ext}"
             else:
-                used_names[filename] = 1
-            files_payload.append({'name': filename, 'content': html_content})
+                used_names[dedupe_key] = 1
+            files_payload.append({
+                'name': filename,
+                'content': html_content,
+                'request_id': req_id,
+            })
         return jsonify({'files': files_payload})
 
     zip_buffer = io.BytesIO()
@@ -1610,6 +2011,126 @@ def download_bulk_html(job_id):
         as_attachment=True,
         download_name=f'nmap_html_pocs_{job_id[:8]}.zip'
     )
+
+
+@app.route('/api/download_gobuster/<job_id>', methods=['GET'])
+@login_required
+def download_gobuster_report(job_id):
+    job = scan_jobs.get(job_id)
+    if not job or job['status'] != 'completed':
+        return jsonify({'error': 'Job not ready or not found'}), 404
+
+    si = io.StringIO()
+    writer = csv.writer(si)
+    writer.writerow(['Request ID', 'Target', 'Linked Info', 'Total Found', 'Accessible Directories', 'Findings'])
+
+    for res in job['results']:
+        writer.writerow([
+            res.get('request_id', ''),
+            res['ip'],
+            res.get('linked_info', ''),
+            res.get('total_found', 0),
+            res.get('accessible_dirs', ''),
+            res.get('findings', ''),
+        ])
+
+    output = io.BytesIO()
+    output.write(si.getvalue().encode('utf-8'))
+    output.seek(0)
+
+    return send_file(
+        output,
+        mimetype='text/csv',
+        as_attachment=True,
+        download_name='gobuster_directory_report.csv'
+    )
+
+
+@app.route('/api/download_gobuster_raw/<job_id>/<path:ip>', methods=['GET'])
+@login_required
+def download_gobuster_raw(job_id, ip):
+    job = scan_jobs.get(job_id)
+    if not job:
+        return jsonify({'error': 'Job not found'}), 404
+
+    for res in job['results']:
+        if res['ip'] == ip:
+            filename, final_html = _build_result_html('gobuster', res)
+            output_io = io.BytesIO()
+            output_io.write(final_html.encode('utf-8'))
+            output_io.seek(0)
+            return send_file(
+                output_io,
+                mimetype='text/html',
+                as_attachment=True,
+                download_name=filename
+            )
+
+    return jsonify({'error': 'Result not found for the specified Target'}), 404
+
+
+@app.route('/api/send_to_service/<job_id>', methods=['POST'])
+@login_required
+def send_ports_to_service(job_id):
+    job = scan_jobs.get(job_id)
+    if not job:
+        return jsonify({'error': 'Job not found'}), 404
+
+    data = request.get_json(silent=True) or {}
+    selected_ids = set(data.get('target_ids') or [])
+
+    lock = job.get('_lock')
+    if lock:
+        with lock:
+            results = list(job.get('results', []))
+    else:
+        results = list(job.get('results', []))
+
+    if selected_ids:
+        results = [r for r in results if r.get('id') in selected_ids]
+
+    targets = []
+    for res in results:
+        raw_ports = str(res.get('open_ports', '')).strip()
+        if not raw_ports or any(x in raw_ports for x in ('No open ports', 'Error', 'Host down', 'aborted', 'Skipped', 'Failed to resolve')):
+            continue
+        ports_clean = ",".join(p.strip() for p in raw_ports.split(',') if p.strip().isdigit())
+        if not ports_clean:
+            continue
+        targets.append({
+            'ip': res['ip'],
+            'port': ports_clean,
+            'request_id': res.get('request_id', ''),
+            'linked_info': res.get('linked_info', ''),
+        })
+
+    if not targets:
+        return jsonify({'error': 'No targets with open ports found to forward to Service & SSL Scan.'}), 400
+
+    concurrency = parse_concurrency(data.get('concurrency', job.get('concurrency', 3)), default=3)
+    new_job_id = str(uuid.uuid4())
+    scan_jobs[new_job_id] = {
+        'job_id': new_job_id,
+        'type': 'service',
+        'status': 'running',
+        'total': len(targets),
+        'completed': 0,
+        'results': [],
+        'concurrency': concurrency,
+        'created_at': time.time(),
+        'active_targets': {},
+        '_lock': threading.Lock(),
+    }
+
+    thread = threading.Thread(target=process_scans, args=(new_job_id, targets))
+    thread.start()
+
+    return jsonify({
+        'job_id': new_job_id,
+        'targets_count': len(targets),
+        'concurrency': concurrency,
+        'message': f'Forwarded {len(targets)} target(s) to Service & SSL Scan'
+    })
 
 
 load_saved_jobs()

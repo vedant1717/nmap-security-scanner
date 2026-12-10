@@ -189,8 +189,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function handleFile(file) {
         uploadError.classList.add('hidden');
-        if (!file.name.toLowerCase().endsWith('.csv')) {
-            showError("Please upload a CSV file.");
+        const lower = file.name.toLowerCase();
+        if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
+            showError("Please upload a CSV or Excel (.xlsx) file.");
             return;
         }
 
@@ -299,6 +300,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 scanDataStore[key] = res; // Save for modal
                 
                 const tr = document.createElement('tr');
+                tr.dataset.requestId = res.request_id || '';
 
                 // Checkbox
                 const checkTd = document.createElement('td');
@@ -310,7 +312,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 // IP & Port
                 const targetTd = document.createElement('td');
-                targetTd.innerHTML = `<div><strong>${res.ip}</strong></div><div class="text-sm">Port: ${res.port}</div>`;
+                const reqBadge = res.request_id ? `<div><span class="badge badge-info" style="font-size:0.72rem;">${res.request_id}</span></div>` : '';
+                const linkedLine = res.linked_info ? `<div class="text-sm" style="color: var(--accent-blue);">${res.linked_info}</div>` : '';
+                targetTd.innerHTML = `${reqBadge}<div><strong>${res.ip}</strong></div><div class="text-sm">Port: ${res.port}</div>${linkedLine}`;
                 
                 // Service & Version
                 const serviceTd = document.createElement('td');
@@ -375,6 +379,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 resultsBody.appendChild(tr);
             }
+        }
+        if (window.ScanQueueUI) {
+            ScanQueueUI.applyRequestIdFilter(data, scanCount, progressBar, resultsBody, pollOnce);
         }
     }
 

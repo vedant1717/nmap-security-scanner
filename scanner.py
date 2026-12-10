@@ -535,3 +535,229 @@ def scan_nmap_automator(ip, scan_type, job_id=None, job=None, target_ctx=None):
             'command': command_str
         }
 
+
+DEFAULT_WORDLIST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wordlists', 'common_dirs.txt')
+SENSITIVE_PATHS = ('.env', '.git', 'backup', 'db.sql', 'dump.sql', 'phpmyadmin', 'adminer', 'actuator', 'swagger', 'phpinfo', 'config', 'server-status')
+
+
+def _normalize_web_url(raw_target):
+    target = str(raw_target).strip()
+    if not target:
+        return ''
+    if target.startswith(('http://', 'https://')):
+        return target.rstrip('/')
+    return f"https://{target.rstrip('/')}"
+
+
+def _analyze_gobuster_hits(hits):
+    """Build accessible directory summary and security findings from discovered hits."""
+    if not hits:
+        return 'No accessible directories found', ['No accessible directories discovered']
+
+    accessible_parts = []
+    findings = []
+    for path, status, size in hits:
+        label = f"{path} ({status})"
+        accessible_parts.append(label)
+        lower_path = path.lower()
+        if status in (200, 204) and any(s in lower_path for s in SENSITIVE_PATHS):
+            findings.append(f"CRITICAL: Sensitive path accessible: {path} (HTTP {status}, {size}B)")
+        elif status in (200, 204) and any(a in lower_path for a in ('admin', 'login', 'console', 'dashboard', 'portal', 'metrics')):
+            findings.append(f"WARNING: Privileged/Admin endpoint exposed: {path} (HTTP {status})")
+        elif status in (301, 302, 307):
+            findings.append(f"INFO: Redirect detected at {path} (HTTP {status})")
+        elif status == 401:
+            findings.append(f"INFO: Protected endpoint (Auth required) at {path} (HTTP 401)")
+        elif status == 403:
+            findings.append(f"INFO: Forbidden/Restricted path exists at {path} (HTTP 403)")
+        else:
+            findings.append(f"INFO: Accessible path {path} (HTTP {status}, {size}B)")
+
+    return ", ".join(accessible_parts[:15]) + (f" (+{len(accessible_parts) - 15} more)" if len(accessible_parts) > 15 else ""), findings
+
+
+def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, status_codes='200,204,301,302,307,401,403', job=None, target_ctx=None):
+    """Run directory busting via gobuster CLI if installed, or built-in concurrent HTTP prober."""
+    import shutil
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    url = _normalize_web_url(target)
+    w_path = wordlist_path if (wordlist_path and os.path.exists(wordlist_path)) else DEFAULT_WORDLIST_PATH
+    threads = max(1, min(int(threads or 10), 40))
+    ext_list = [e.strip().lstrip('.') for e in str(extensions or '').split(',') if e.strip()]
+    allowed_codes = set()
+    for c in str(status_codes or '200,204,301,302,307,401,403').split(','):
+        c = c.strip()
+        if c.isdigit():
+            allowed_codes.add(int(c))
+    if not allowed_codes:
+        allowed_codes = {200, 204, 301, 302, 307, 401, 403}
+
+    gobuster_bin = shutil.which('gobuster')
+    cmd_parts = ['gobuster', 'dir', '-u', url, '-w', w_path, '-t', str(threads), '-s', ','.join(str(x) for x in sorted(allowed_codes)), '-k', '--no-error']
+    if ext_list:
+        cmd_parts.extend(['-x', ','.join(ext_list)])
+    command_str = " ".join(cmd_parts)
+
+    if gobuster_bin:
+        try:
+            state, output = _run_nmap_process(cmd_parts, job=job, target_ctx=target_ctx)
+            if state == 'aborted':
+                return {'accessible_dirs': 'Scan aborted by user', 'total_found': 0, 'findings': ['Scan aborted by user'], 'raw_output': 'Process deliberately killed mid-scan.', 'command': command_str}
+            if state == 'skipped':
+                return {'accessible_dirs': 'Skipped', 'total_found': 0, 'findings': ['Manually skipped by user'], 'raw_output': 'Scan skipped per user request.', 'command': command_str}
+            if state == 'restarted':
+                return None
+
+            hits = []
+            for line in output.splitlines():
+                m = re.match(r'^(/[^\s]*)\s+\(Status:\s*(\d+)\)\s*\[Size:\s*(\d+)\]', line.strip())
+                if m:
+                    hits.append((m.group(1), int(m.group(2)), int(m.group(3))))
+            acc_str, findings = _analyze_gobuster_hits(hits)
+            return {
+                'accessible_dirs': acc_str,
+                'total_found': len(hits),
+                'findings': findings,
+                'raw_output': output,
+                'command': command_str,
+            }
+        except Exception as e:
+            return {'accessible_dirs': 'Error', 'total_found': 0, 'findings': [f"Execution error: {str(e)}"], 'raw_output': '', 'command': command_str}
+
+    # Built-in Python concurrent directory scanner fallback when gobuster binary is absent
+    ctx = target_ctx if target_ctx is not None else job
+    if ctx is not None:
+        ctx['live_output'] = ''
+
+    def log_line(msg):
+        if ctx is not None:
+            ctx['live_output'] += msg + '\n'
+        return msg + '\n'
+
+    try:
+        with open(w_path, 'r', encoding='utf-8', errors='ignore') as f:
+            words = [w.strip().lstrip('/') for w in f if w.strip() and not w.strip().startswith('#')]
+    except Exception as e:
+        return {'accessible_dirs': 'Error', 'total_found': 0, 'findings': [f"Wordlist error: {str(e)}"], 'raw_output': '', 'command': command_str}
+
+    probe_paths = []
+    for w in words:
+        probe_paths.append(f"/{w}")
+        for ext in ext_list:
+            probe_paths.append(f"/{w}.{ext}")
+
+    raw_lines = []
+    raw_lines.append(log_line(f"==============================================================="))
+    raw_lines.append(log_line(f"Gobuster Directory Scan (Python Engine)"))
+    raw_lines.append(log_line(f"Target: {url} | Wordlist: {os.path.basename(w_path)} ({len(probe_paths)} paths) | Threads: {threads}"))
+    raw_lines.append(log_line(f"==============================================================="))
+
+    # Verify base connectivity (fallback from https to http if needed)
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    session = requests.Session()
+    session.headers.update({'User-Agent': 'Mozilla/5.0 (NMAP-Security-Suite-Gobuster)'})
+
+    active_base = url
+    try:
+        session.get(active_base, timeout=5, verify=False, allow_redirects=False)
+    except Exception:
+        if active_base.startswith('https://') and not str(target).strip().startswith('https://'):
+            alt_base = 'http://' + active_base[len('https://'):]
+            try:
+                session.get(alt_base, timeout=5, verify=False, allow_redirects=False)
+                active_base = alt_base
+                raw_lines.append(log_line(f"INFO: HTTPS unreachable, falling back to {active_base}"))
+            except Exception as conn_err:
+                err_msg = f"Target unreachable: {str(conn_err)}"
+                raw_lines.append(log_line(f"ERROR: {err_msg}"))
+                return {
+                    'accessible_dirs': 'Target unreachable',
+                    'total_found': 0,
+                    'findings': [err_msg],
+                    'raw_output': "".join(raw_lines),
+                    'command': command_str,
+                }
+        else:
+            err_msg = f"Target unreachable at {active_base}"
+            raw_lines.append(log_line(f"ERROR: {err_msg}"))
+            return {
+                'accessible_dirs': 'Target unreachable',
+                'total_found': 0,
+                'findings': [err_msg],
+                'raw_output': "".join(raw_lines),
+                'command': command_str,
+            }
+
+    hits = []
+    hits_lock = threading.Lock()
+    stop_flag = {'value': None}
+
+    def check_controls():
+        while ctx is not None and (ctx.get('paused') or (job is not None and job.get('status') == 'paused')):
+            if (job is not None and job.get('status') == 'aborted') or ctx.get('abort_current') or ctx.get('skip_current') or ctx.get('restart_current'):
+                break
+            time.sleep(0.3)
+        if job is not None and job.get('status') == 'aborted':
+            return 'aborted'
+        if ctx is not None:
+            if ctx.get('abort_current'):
+                ctx['abort_current'] = False
+                return 'aborted'
+            if ctx.get('skip_current'):
+                ctx['skip_current'] = False
+                return 'skipped'
+            if ctx.get('restart_current'):
+                ctx['restart_current'] = False
+                ctx['restarted'] = True
+                return 'restarted'
+        return None
+
+    def probe(path):
+        ctrl = check_controls()
+        if ctrl:
+            stop_flag['value'] = ctrl
+            return
+        if stop_flag['value']:
+            return
+        try:
+            resp = session.get(f"{active_base}{path}", timeout=4, verify=False, allow_redirects=False)
+            if resp.status_code in allowed_codes:
+                size = len(resp.content or b'')
+                line = f"{path:<32} (Status: {resp.status_code}) [Size: {size}]"
+                with hits_lock:
+                    hits.append((path, resp.status_code, size))
+                    raw_lines.append(log_line(line))
+        except Exception:
+            pass
+
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        futures = [pool.submit(probe, p) for p in probe_paths]
+        for fut in as_completed(futures):
+            if stop_flag['value']:
+                break
+            try:
+                fut.result()
+            except Exception:
+                pass
+
+    if stop_flag['value'] == 'aborted':
+        return {'accessible_dirs': 'Scan aborted by user', 'total_found': len(hits), 'findings': ['Scan aborted by user'], 'raw_output': "".join(raw_lines), 'command': command_str}
+    if stop_flag['value'] == 'skipped':
+        return {'accessible_dirs': 'Skipped', 'total_found': len(hits), 'findings': ['Manually skipped by user'], 'raw_output': "".join(raw_lines), 'command': command_str}
+    if stop_flag['value'] == 'restarted':
+        return None
+
+    raw_lines.append(log_line(f"==============================================================="))
+    raw_lines.append(log_line(f"Finished: {len(hits)} accessible paths discovered"))
+    acc_str, findings = _analyze_gobuster_hits(hits)
+    return {
+        'accessible_dirs': acc_str,
+        'total_found': len(hits),
+        'findings': findings,
+        'raw_output': "".join(raw_lines),
+        'command': command_str,
+    }
+
+

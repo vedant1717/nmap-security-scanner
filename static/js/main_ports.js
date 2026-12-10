@@ -20,6 +20,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const downloadBulkHtmlBtn = document.getElementById('download-bulk-html-btn');
     const downloadBulkPngBtn = document.getElementById('download-bulk-png-btn');
     const downloadBulkPngSepBtn = document.getElementById('download-bulk-png-sep-btn');
+    const sendToServiceBtn = document.getElementById('send-to-service-btn');
+    const autoChainServiceCheckbox = document.getElementById('auto-chain-service');
     const zipSplitterWrap = document.getElementById('zip-splitter-wrap');
     const zipSplitterToggle = document.getElementById('zip-splitter-toggle');
     const selectAllCheckbox = document.getElementById('select-all-results');
@@ -86,9 +88,33 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentJobId = null;
     let pollInterval = null;
     let latestResults = [];
+    let autoChainedJobId = null;
     
     // Store results to view raw outputs later
     const scanDataStore = {};
+
+    function sendToServiceScan(targetIds) {
+        if (!currentJobId) return;
+        fetch(`/api/send_to_service/${currentJobId}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target_ids: targetIds || [] })
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (data.error) {
+                alert(data.error);
+                return;
+            }
+            localStorage.setItem('nmap_active_job_service', data.job_id);
+            window.location.href = '/service';
+        })
+        .catch(() => alert('Failed to forward targets to Service & SSL Scan.'));
+    }
+
+    if (sendToServiceBtn) {
+        sendToServiceBtn.onclick = () => sendToServiceScan(getSelectedResultIds());
+    }
 
     function getSelectedResultIds() {
         return Array.from(document.querySelectorAll('.result-select:checked'))
@@ -219,8 +245,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function handleFile(file) {
         uploadError.classList.add('hidden');
-        if (!file.name.toLowerCase().endsWith('.csv')) {
-            showError("Please upload a CSV file.");
+        const lower = file.name.toLowerCase();
+        if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
+            showError("Please upload a CSV or Excel (.xlsx) file.");
             return;
         }
 
@@ -276,6 +303,7 @@ document.addEventListener('DOMContentLoaded', () => {
         progressBar.style.width = `${total > 0 ? (completed / total) * 100 : 0}%`;
 
         if (results.length > 0) {
+            if (sendToServiceBtn) sendToServiceBtn.classList.remove('hidden');
             if (zipSplitterWrap) zipSplitterWrap.classList.remove('hidden');
             if (downloadBulkHtmlBtn) downloadBulkHtmlBtn.classList.remove('hidden');
             if (downloadBulkPngBtn) downloadBulkPngBtn.classList.remove('hidden');
@@ -299,6 +327,13 @@ document.addEventListener('DOMContentLoaded', () => {
             };
             if(troubleshootBtn) troubleshootBtn.classList.add('hidden');
             if(liveBtn) liveBtn.classList.add('hidden');
+            if (status === 'completed' && autoChainServiceCheckbox && autoChainServiceCheckbox.checked && autoChainedJobId !== currentJobId) {
+                autoChainedJobId = currentJobId;
+                const hasOpen = results.some(r => /\d+/.test(r.open_ports || '') && !String(r.open_ports).includes('No open ports') && !String(r.open_ports).includes('Error'));
+                if (hasOpen) {
+                    sendToServiceScan([]);
+                }
+            }
         } else if (status === 'paused') {
             scanStatusText.textContent = "Scan Paused";
             pauseBtn.classList.add('hidden');
@@ -328,6 +363,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 scanDataStore[key] = res; // Save for modal
                 
                 const tr = document.createElement('tr');
+                tr.dataset.requestId = res.request_id || '';
 
                 const checkTd = document.createElement('td');
                 const cb = document.createElement('input');
@@ -338,7 +374,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 // IP
                 const targetTd = document.createElement('td');
-                targetTd.innerHTML = `<strong>${res.ip}</strong>`;
+                const reqBadge = res.request_id ? `<div><span class="badge badge-info" style="font-size:0.72rem;">${res.request_id}</span></div>` : '';
+                const linkedLine = res.linked_info ? `<div class="text-sm" style="color: var(--accent-blue);">${res.linked_info}</div>` : '';
+                targetTd.innerHTML = `${reqBadge}<strong>${res.ip}</strong>${linkedLine}`;
                 
                 // Ports
                 const portsTd = document.createElement('td');
@@ -371,13 +409,24 @@ document.addEventListener('DOMContentLoaded', () => {
                 const pngBtn = document.createElement('button');
                 pngBtn.className = 'btn-sm';
                 pngBtn.textContent = 'Download PNG';
+                pngBtn.style.marginRight = '0.5rem';
                 pngBtn.onclick = () => {
                     if (window.ScanQueueUI) ScanQueueUI.downloadSinglePng('port', res);
                 };
+
+                const sslBtn = document.createElement('button');
+                sslBtn.className = 'btn-sm';
+                sslBtn.textContent = 'Send to SSL';
+                sslBtn.style.background = 'rgba(16, 185, 129, 0.18)';
+                sslBtn.style.borderColor = 'rgba(16, 185, 129, 0.45)';
+                sslBtn.onclick = () => sendToServiceScan([res.id]);
                 
                 actionTd.appendChild(viewBtn);
                 actionTd.appendChild(dlBtn);
                 actionTd.appendChild(pngBtn);
+                if (/\d+/.test(res.open_ports || '') && !String(res.open_ports).includes('No open ports') && !String(res.open_ports).includes('Error')) {
+                    actionTd.appendChild(sslBtn);
+                }
                 
                 tr.appendChild(checkTd);
                 tr.appendChild(targetTd);
@@ -386,6 +435,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 resultsBody.appendChild(tr);
             }
+        }
+        if (window.ScanQueueUI) {
+            ScanQueueUI.applyRequestIdFilter(data, scanCount, progressBar, resultsBody, pollOnce);
         }
     }
 

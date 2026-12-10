@@ -3,53 +3,37 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dashboard - NMAP Security Scanner</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <title>Command Center — NMAP Security Suite</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-    <style>
-        .grid-4 {
-            display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 2rem;
-            margin-top: 2rem;
-        }
-        .card {
-            background: rgba(255, 255, 255, 0.02);
-            border: 1px solid var(--glass-border);
-            border-radius: 16px;
-            padding: 2rem 1.5rem;
-            text-align: center;
-            transition: all 0.3s ease;
-            cursor: pointer;
-            text-decoration: none;
-            color: var(--text-primary);
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            min-height: 280px;
-        }
-        .card:hover {
-            transform: translateY(-5px);
-            background: rgba(88, 166, 255, 0.05);
-            border-color: rgba(88, 166, 255, 0.4);
-            box-shadow: 0 8px 32px rgba(88, 166, 255, 0.1);
-        }
-        .card h2 { margin-bottom: 1rem; color: var(--accent-blue); font-size: 1.5rem; }
-        .card p { font-size: 0.95rem; line-height: 1.5; color: var(--text-secondary); }
-        
-        @media (max-width: 1200px) {
-            .grid-4 { grid-template-columns: 1fr 1fr; }
-        }
-        @media (max-width: 768px) {
-            .grid-4 { grid-template-columns: 1fr; }
-        }
-    </style>
 </head>
 <body>
     <div class="glass-bg"></div>
+
+    <nav class="topbar">
+        <div class="topbar-inner">
+            <a href="{{ url_for('dashboard') }}" class="brand">
+                <span class="brand-badge">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><circle cx="12" cy="11" r="2.5"></circle></svg>
+                </span>
+                <span>NMAP Security Suite</span>
+            </a>
+            <div class="nav-pills">
+                <a href="{{ url_for('dashboard') }}" class="nav-pill active">Dashboard</a>
+                <a href="{{ url_for('ip_scan_page') }}" class="nav-pill">IP Accessibility</a>
+                <a href="{{ url_for('port_scan_page') }}" class="nav-pill">Open Ports</a>
+                <a href="{{ url_for('service_scan_page') }}" class="nav-pill">Service & SSL</a>
+                <a href="{{ url_for('automator_scan_page') }}" class="nav-pill">Automator</a>
+                <a href="{{ url_for('gobuster_scan_page') }}" class="nav-pill">Gobuster</a>
+            </div>
+            <div class="topbar-right">
+                <a href="{{ url_for('logout') }}" class="btn-sm">Logout</a>
+            </div>
+        </div>
+    </nav>
+
     <aside class="resource-card" id="resource-card">
-        <h4>System Resources</h4>
+        <h4><span>System Resources</span><span class="live-dot"></span></h4>
         <div class="resource-metric">
             <div class="resource-metric-header"><span>CPU</span><span id="res-cpu-text">0%</span></div>
             <div class="resource-bar-bg"><div class="resource-bar-fill" id="res-cpu-bar"></div></div>
@@ -63,42 +47,109 @@
             <span id="res-active-text">Active Scans: 0</span>
         </div>
     </aside>
+
     <div class="container">
-        <header class="glass-panel text-center" style="position: relative;">
-            <a href="{{ url_for('logout') }}" class="btn btn-sm" style="position: absolute; right: 20px; top: 20px; text-decoration: none;">Logout</a>
-            <h1>NMAP Security Scanner</h1>
-            <p>Select a scanning module to proceed</p>
+        <header class="glass-panel dashboard-hero">
+            <div>
+                <span class="mode-pill" style="margin-bottom: 0.85rem;"><span class="live-dot"></span> Parallel Multi-Target Engine Ready</span>
+                <h1>Security Scanning Command Center</h1>
+                <p style="max-width: 620px; font-size: 0.98rem;">Orchestrate parallel Nmap assessments across CSVs, multi-sheet Excel workbooks, or manual IP/URL lists with real-time CLI tabs, crash recovery, and per-Request-ID HTML & PNG POCs.</p>
+            </div>
+            <div class="dashboard-hero-art">
+                <svg width="136" height="110" viewBox="0 0 136 110" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="68" cy="55" r="46" stroke="rgba(56,189,248,0.22)" stroke-width="1.5" stroke-dasharray="4 4"/>
+                    <circle cx="68" cy="55" r="30" stroke="rgba(129,140,248,0.35)" stroke-width="1.5"/>
+                    <circle cx="68" cy="55" r="14" fill="rgba(56,189,248,0.16)" stroke="#38bdf8" stroke-width="1.8"/>
+                    <path d="M68 55 L102 27" stroke="#34d399" stroke-width="2" stroke-linecap="round"/>
+                    <circle cx="102" cy="27" r="4" fill="#34d399"/>
+                    <circle cx="38" cy="40" r="3" fill="#38bdf8"/>
+                    <circle cx="92" cy="78" r="3" fill="#818cf8"/>
+                </svg>
+            </div>
         </header>
 
         <main class="grid-4">
-            <a href="{{ url_for('ip_scan_page') }}" class="card glass-panel">
-                <h2>IP Accessibility Scan</h2>
-                <p>Execute rapid Ping-sweeps (-sn) across mass target lists. Skip resolution and immediately identify if hosts are Accessible or Not Accessible.</p>
-            </a>
-            
-            <a href="{{ url_for('port_scan_page') }}" class="card glass-panel">
-                <h2>Open Ports Scan</h2>
-                <p>Perform an intensive all-ports (-p-) scan on multiple IPs. Natively ignores ping probes and skips closed/filtered ports for extreme speed.</p>
-            </a>
-            
-            <a href="{{ url_for('service_scan_page') }}" class="card glass-panel">
-                <h2>Service & SSL Scan</h2>
-                <p>Perform advanced SSL/TLS analysis against specific IPs and Ports. Validates ciphers against Ciphersuite.info, monitors certificate expiry, and parses exact software versions.</p>
+            <a href="{{ url_for('ip_scan_page') }}" class="module-card">
+                <div>
+                    <div class="module-icon">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+                    </div>
+                    <h2>IP Accessibility Scan</h2>
+                    <p>Rapid host discovery sweeps across bulk target lists to immediately classify hosts as Accessible or Blocked.</p>
+                </div>
+                <div class="module-footer">
+                    <span class="module-tag">nmap -sn</span>
+                    <span>Launch &rarr;</span>
+                </div>
             </a>
 
-            <a href="{{ url_for('automator_scan_page') }}" class="card glass-panel">
-                <h2>Nmap Automator Scan</h2>
-                <p>Execute complete automated scans via nmapAutomator.sh. Supports customizable scan types (Port, Vulns, Script, Full, UDP, Recon, All) with detailed output highlighting.</p>
+            <a href="{{ url_for('port_scan_page') }}" class="module-card">
+                <div>
+                    <div class="module-icon">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"></rect><rect x="2" y="14" width="20" height="8" rx="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+                    </div>
+                    <h2>Open Ports Scan</h2>
+                    <p>High-speed TCP port enumeration with customizable port ranges and Nmap timing profiles (T1–T5).</p>
+                </div>
+                <div class="module-footer">
+                    <span class="module-tag">-Pn --open</span>
+                    <span>Launch &rarr;</span>
+                </div>
+            </a>
+
+            <a href="{{ url_for('service_scan_page') }}" class="module-card">
+                <div>
+                    <div class="module-icon">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+                    </div>
+                    <h2>Service & SSL Scan</h2>
+                    <p>Deep SSL/TLS cipher validation, certificate expiry checks, and service version fingerprinting.</p>
+                </div>
+                <div class="module-footer">
+                    <span class="module-tag">-sV ssl-enum</span>
+                    <span>Launch &rarr;</span>
+                </div>
+            </a>
+
+            <a href="{{ url_for('automator_scan_page') }}" class="module-card">
+                <div>
+                    <div class="module-icon">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                    </div>
+                    <h2>Nmap Automator Scan</h2>
+                    <p>Full scripted automation via nmapAutomator.sh supporting Port, Script, Full, UDP, Vulns, Recon, and All modes.</p>
+                </div>
+                <div class="module-footer">
+                    <span class="module-tag">nmapAutomator</span>
+                    <span>Launch &rarr;</span>
+                </div>
+            </a>
+
+            <a href="{{ url_for('gobuster_scan_page') }}" class="module-card">
+                <div>
+                    <div class="module-icon">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="3"></circle></svg>
+                    </div>
+                    <h2>Gobuster Dir Scan</h2>
+                    <p>Discover accessible web directories, admin panels, and exposed files with status filtering and custom wordlists.</p>
+                </div>
+                <div class="module-footer">
+                    <span class="module-tag">gobuster dir</span>
+                    <span>Launch &rarr;</span>
+                </div>
             </a>
         </main>
 
-        <section class="glass-panel hidden" id="dashboard-jobs-panel" style="margin-top: 2rem;">
-            <h2 style="margin-bottom: 1rem; color: var(--accent-blue); font-size: 1.3rem;">Active & Recent Scans</h2>
+        <section class="glass-panel hidden" id="dashboard-jobs-panel">
+            <div class="flex-between" style="margin-bottom: 0.75rem;">
+                <h2 style="margin-bottom: 0; font-size: 1.2rem;">Active & Recent Scans</h2>
+                <span class="text-sm">Live auto-refreshing</span>
+            </div>
             <div id="dashboard-jobs-list" class="queue-list" style="max-height: 360px;"></div>
         </section>
     </div>
-    
-    <footer class="text-center" style="margin-top: 2rem; padding: 1rem; color: var(--text-secondary); font-size: 0.875rem;">
+
+    <footer class="text-center text-sm" style="padding: 1rem 1rem 2rem;">
         &copy; Copyright at Vedant Patil
     </footer>
     <script src="{{ url_for('static', filename='js/queue_ui.js') }}"></script>
