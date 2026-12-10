@@ -990,6 +990,93 @@ def process_automator_scans(job_id, targets, scan_type, resume=False):
         resume=resume,
     )
 
+@app.route('/api/suggest_wordlists', methods=['POST'])
+@login_required
+def suggest_gobuster_wordlists():
+    """Analyze target hostnames/URLs and quick HTTP headers to recommend optimal Gobuster wordlists."""
+    targets = []
+    targets_text = request.form.get('targets_text', '').strip()
+    if targets_text:
+        targets = [t['ip'] for t in parse_ip_targets(targets_text)]
+    elif 'file' in request.files and request.files['file'].filename:
+        f = request.files['file']
+        fname = secure_filename(f.filename)
+        fpath = os.path.join(app.config['UPLOAD_FOLDER'], f"preview_{uuid.uuid4().hex[:8]}_{fname}")
+        f.save(fpath)
+        try:
+            parsed = parse_uploaded_targets(fpath, require_port=False)
+            targets = [t['ip'] for t in parsed]
+        finally:
+            try:
+                os.remove(fpath)
+            except Exception:
+                pass
+
+    if not targets:
+        return jsonify({'error': 'Provide targets to analyze.'}), 400
+
+    recommended = []
+    reasons = []
+    suggested_exts = set()
+
+    def add_wl(name, reason):
+        if name not in recommended:
+            recommended.append(name)
+        if reason and reason not in reasons:
+            reasons.append(reason)
+
+    joined = " ".join(targets).lower()
+    if any(k in joined for k in ('api', 'graphql', 'rest', 'swagger', 'gateway', 'service', 'v1', 'v2')):
+        add_wl('seclists_api_endpoints.txt', 'API/service keywords detected in target names -> added SecLists API Endpoints')
+
+    if any(k in joined for k in ('admin', 'portal', 'auth', 'sso', 'login', 'dev', 'staging', 'uat', 'internal')):
+        add_wl('seclists_quickhits.txt', 'Admin/internal/staging keywords detected -> added SecLists QuickHits')
+
+    # Quick non-blocking HTTP fingerprint on up to 3 sample targets
+    import requests as req_lib
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    for raw_t in targets[:3]:
+        probe_url = raw_t if raw_t.startswith(('http://', 'https://')) else f"https://{raw_t}"
+        try:
+            resp = req_lib.get(probe_url, timeout=1.5, verify=False, allow_redirects=True)
+            srv = (resp.headers.get('Server') or '').lower()
+            xpb = (resp.headers.get('X-Powered-By') or '').lower()
+            ctype = (resp.headers.get('Content-Type') or '').lower()
+            body_head = (resp.text or '')[:1500].lower()
+
+            if 'application/json' in ctype or 'openapi' in body_head or 'swagger' in body_head:
+                add_wl('seclists_api_endpoints.txt', f'{raw_t} returned JSON/OpenAPI hints -> added SecLists API Endpoints')
+            if 'php' in xpb or 'wp-content' in body_head or 'wordpress' in body_head:
+                suggested_exts.update(['php', 'html', 'txt'])
+                add_wl('seclists_quickhits.txt', f'{raw_t} detected PHP/WordPress -> added QuickHits & .php,.html,.txt')
+            if 'iis' in srv or 'asp.net' in xpb:
+                suggested_exts.update(['aspx', 'asp', 'config', 'txt'])
+                add_wl('seclists_quickhits.txt', f'{raw_t} detected IIS/ASP.NET -> added QuickHits & .aspx,.asp,.config')
+            if 'express' in xpb or 'next' in body_head or 'nginx' in srv:
+                add_wl('seclists_common.txt', f'{raw_t} web stack ({srv or xpb}) -> added SecLists Common')
+        except Exception:
+            continue
+
+    if len(targets) >= 10:
+        add_wl('common_dirs.txt', f'{len(targets)} targets in batch -> included Fast Security Paths for speed')
+        if 'seclists_common.txt' not in recommended:
+            add_wl('seclists_common.txt', 'Balanced coverage with SecLists Common')
+    elif len(targets) <= 3:
+        add_wl('seclists_common.txt', 'Standard coverage with SecLists Common')
+        add_wl('seclists_raft_small_dirs.txt', f'Small target count ({len(targets)}) -> added Raft Small Dirs for deep discovery')
+    else:
+        add_wl('seclists_common.txt', 'Balanced coverage with SecLists Common')
+        add_wl('seclists_quickhits.txt', 'High-value sensitive path coverage with SecLists QuickHits')
+
+    return jsonify({
+        'recommended': recommended,
+        'reasons': reasons,
+        'suggested_extensions': ",".join(sorted(suggested_exts)),
+        'targets_analyzed': len(targets),
+    })
+
+
 @app.route('/api/upload_gobuster', methods=['POST'])
 @login_required
 def upload_gobuster():
@@ -998,22 +1085,39 @@ def upload_gobuster():
     concurrency = parse_concurrency(request.form.get('concurrency', 1))
     extensions = request.form.get('extensions', '').strip()
     status_codes = request.form.get('status_codes', '200,204,301,302,307,401,403').strip()
+    recursive = request.form.get('recursive', 'false').lower() == 'true'
+    try:
+        max_depth = max(1, min(int(request.form.get('max_depth', 2)), 4))
+    except (TypeError, ValueError):
+        max_depth = 2
     try:
         threads = max(1, min(int(request.form.get('threads', 10)), 40))
     except (TypeError, ValueError):
         threads = 10
 
-    wordlist_path = ''
-    if 'wordlist_file' in request.files and request.files['wordlist_file'].filename:
-        wf = request.files['wordlist_file']
-        wname = secure_filename(f"wl_{uuid.uuid4().hex[:8]}_{wf.filename}")
-        wordlist_path = os.path.join(app.config['UPLOAD_FOLDER'], wname)
-        wf.save(wordlist_path)
-    else:
-        preset_name = secure_filename(request.form.get('wordlist_preset', 'seclists_common.txt'))
-        preset_candidate = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wordlists', preset_name)
-        if os.path.isfile(preset_candidate):
-            wordlist_path = preset_candidate
+    wordlist_paths = []
+    for wf in request.files.getlist('wordlist_file'):
+        if wf and wf.filename:
+            wname = secure_filename(f"wl_{uuid.uuid4().hex[:8]}_{wf.filename}")
+            wpath = os.path.join(app.config['UPLOAD_FOLDER'], wname)
+            wf.save(wpath)
+            wordlist_paths.append(wpath)
+
+    presets = request.form.getlist('wordlist_presets')
+    if not presets and request.form.get('wordlist_preset'):
+        presets = [request.form.get('wordlist_preset')]
+    wordlists_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'wordlists')
+    for p in presets:
+        preset_name = secure_filename(p)
+        preset_candidate = os.path.join(wordlists_dir, preset_name)
+        if os.path.isfile(preset_candidate) and preset_candidate not in wordlist_paths:
+            wordlist_paths.append(preset_candidate)
+
+    if not wordlist_paths:
+        default_wl = os.path.join(wordlists_dir, 'seclists_common.txt')
+        if os.path.isfile(default_wl):
+            wordlist_paths.append(default_wl)
+    wordlist_path = wordlist_paths
 
     if targets_text:
         targets = parse_ip_targets(targets_text)
@@ -1052,6 +1156,8 @@ def upload_gobuster():
         'extensions': extensions,
         'threads': threads,
         'status_codes': status_codes,
+        'recursive': recursive,
+        'max_depth': max_depth,
         'concurrency': concurrency,
         'created_at': time.time(),
         'active_targets': {},
@@ -1060,14 +1166,14 @@ def upload_gobuster():
 
     thread = threading.Thread(
         target=process_gobuster_scans,
-        args=(job_id, targets, wordlist_path, extensions, threads, status_codes)
+        args=(job_id, targets, wordlist_path, extensions, threads, status_codes, recursive, max_depth)
     )
     thread.start()
 
     return jsonify({'job_id': job_id, 'concurrency': concurrency, 'message': 'Gobuster directory scan started successfully'})
 
 
-def process_gobuster_scans(job_id, targets, wordlist_path='', extensions='', threads=10, status_codes='200,204,301,302,307,401,403', resume=False):
+def process_gobuster_scans(job_id, targets, wordlist_path='', extensions='', threads=10, status_codes='200,204,301,302,307,401,403', recursive=False, max_depth=2, resume=False):
     run_parallel_job(
         job_id,
         targets,
@@ -1077,6 +1183,8 @@ def process_gobuster_scans(job_id, targets, wordlist_path='', extensions='', thr
             extensions=extensions,
             threads=threads,
             status_codes=status_codes,
+            recursive=recursive,
+            max_depth=max_depth,
             job=job,
             target_ctx=ctx,
         ),
@@ -1301,7 +1409,7 @@ def resume_interrupted_job(job_id):
     elif job_type == 'gobuster':
         thread = threading.Thread(
             target=process_gobuster_scans,
-            args=(job_id, [], job.get('wordlist_path', ''), job.get('extensions', ''), job.get('threads', 10), job.get('status_codes', '200,204,301,302,307,401,403'), True)
+            args=(job_id, [], job.get('wordlist_path', ''), job.get('extensions', ''), job.get('threads', 10), job.get('status_codes', '200,204,301,302,307,401,403'), job.get('recursive', False), job.get('max_depth', 2), True)
         )
     else:
         thread = threading.Thread(target=process_scans, args=(job_id, [], True))

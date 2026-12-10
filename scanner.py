@@ -576,13 +576,40 @@ def _analyze_gobuster_hits(hits):
     return ", ".join(accessible_parts[:15]) + (f" (+{len(accessible_parts) - 15} more)" if len(accessible_parts) > 15 else ""), findings
 
 
-def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, status_codes='200,204,301,302,307,401,403', job=None, target_ctx=None):
-    """Run directory busting via gobuster CLI if installed, or built-in concurrent HTTP prober."""
+def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, status_codes='200,204,301,302,307,401,403', recursive=False, max_depth=2, job=None, target_ctx=None):
+    """Run directory busting via gobuster CLI if installed, or built-in concurrent HTTP prober (with optional recursion and multi-wordlist deduplication)."""
     import shutil
+    import tempfile
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     url = _normalize_web_url(target)
-    w_path = wordlist_path if (wordlist_path and os.path.exists(wordlist_path)) else DEFAULT_WORDLIST_PATH
+    if isinstance(wordlist_path, (list, tuple)):
+        w_paths = [p for p in wordlist_path if p and os.path.exists(p)]
+    elif wordlist_path and os.path.exists(wordlist_path):
+        w_paths = [wordlist_path]
+    else:
+        w_paths = []
+    if not w_paths:
+        w_paths = [DEFAULT_WORDLIST_PATH]
+
+    words = []
+    seen_words = set()
+    raw_word_count = 0
+    for wp in w_paths:
+        try:
+            with open(wp, 'r', encoding='utf-8', errors='ignore') as f:
+                for line in f:
+                    w = line.strip().lstrip('/')
+                    if not w or w.startswith('#'):
+                        continue
+                    raw_word_count += 1
+                    if w not in seen_words:
+                        seen_words.add(w)
+                        words.append(w)
+        except Exception:
+            pass
+
+    w_label = ", ".join(os.path.basename(p) for p in w_paths)
     threads = max(1, min(int(threads or 10), 40))
     ext_list = [e.strip().lstrip('.') for e in str(extensions or '').split(',') if e.strip()]
     allowed_codes = set()
@@ -594,13 +621,22 @@ def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, st
         allowed_codes = {200, 204, 301, 302, 307, 401, 403}
 
     gobuster_bin = shutil.which('gobuster')
-    cmd_parts = ['gobuster', 'dir', '-u', url, '-w', w_path, '-t', str(threads), '-s', ','.join(str(x) for x in sorted(allowed_codes)), '-k', '--no-error']
+    cmd_parts = ['gobuster', 'dir', '-u', url, '-w', w_paths[0], '-t', str(threads), '-s', ','.join(str(x) for x in sorted(allowed_codes)), '-k', '--no-error']
     if ext_list:
         cmd_parts.extend(['-x', ','.join(ext_list)])
+    if recursive:
+        cmd_parts.extend(['--recursive', f'--max-depth={max_depth}'])
     command_str = " ".join(cmd_parts)
 
-    if gobuster_bin:
+    if gobuster_bin and not recursive:
+        temp_wl = None
         try:
+            if len(w_paths) > 1:
+                temp_wl = tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False, encoding='utf-8')
+                temp_wl.write('\n'.join(words))
+                temp_wl.close()
+                cmd_parts[5] = temp_wl.name
+                command_str = " ".join(cmd_parts)
             state, output = _run_nmap_process(cmd_parts, job=job, target_ctx=target_ctx)
             if state == 'aborted':
                 return {'accessible_dirs': 'Scan aborted by user', 'total_found': 0, 'findings': ['Scan aborted by user'], 'raw_output': 'Process deliberately killed mid-scan.', 'command': command_str}
@@ -624,6 +660,12 @@ def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, st
             }
         except Exception as e:
             return {'accessible_dirs': 'Error', 'total_found': 0, 'findings': [f"Execution error: {str(e)}"], 'raw_output': '', 'command': command_str}
+        finally:
+            if temp_wl and os.path.exists(temp_wl.name):
+                try:
+                    os.remove(temp_wl.name)
+                except Exception:
+                    pass
 
     # Built-in Python concurrent directory scanner fallback when gobuster binary is absent
     ctx = target_ctx if target_ctx is not None else job
@@ -635,11 +677,8 @@ def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, st
             ctx['live_output'] += msg + '\n'
         return msg + '\n'
 
-    try:
-        with open(w_path, 'r', encoding='utf-8', errors='ignore') as f:
-            words = [w.strip().lstrip('/') for w in f if w.strip() and not w.strip().startswith('#')]
-    except Exception as e:
-        return {'accessible_dirs': 'Error', 'total_found': 0, 'findings': [f"Wordlist error: {str(e)}"], 'raw_output': '', 'command': command_str}
+    if not words:
+        return {'accessible_dirs': 'Error', 'total_found': 0, 'findings': ['Wordlist error: no valid words loaded'], 'raw_output': '', 'command': command_str}
 
     probe_paths = []
     for w in words:
@@ -647,10 +686,11 @@ def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, st
         for ext in ext_list:
             probe_paths.append(f"/{w}.{ext}")
 
+    dedup_removed = max(0, raw_word_count - len(words))
     raw_lines = []
     raw_lines.append(log_line(f"==============================================================="))
     raw_lines.append(log_line(f"Gobuster Directory Scan (Python Engine)"))
-    raw_lines.append(log_line(f"Target: {url} | Wordlist: {os.path.basename(w_path)} ({len(probe_paths)} paths) | Threads: {threads}"))
+    raw_lines.append(log_line(f"Target: {url} | Wordlist(s): {w_label} ({len(probe_paths)} unique paths, {dedup_removed} duplicates removed) | Threads: {threads}"))
     raw_lines.append(log_line(f"==============================================================="))
 
     # Verify base connectivity (fallback from https to http if needed)
@@ -693,6 +733,11 @@ def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, st
     hits = []
     hits_lock = threading.Lock()
     stop_flag = {'value': None}
+    max_depth = max(1, min(int(max_depth or 2), 4)) if recursive else 0
+    seen_hits = set()
+    visited_prefixes = {''}
+    bfs_queue = [('', 0)]
+    static_file_exts = ('.txt', '.json', '.xml', '.js', '.css', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.zip', '.sql', '.bak', '.log', '.md', '.php', '.html')
 
     def check_controls():
         while ctx is not None and (ctx.get('paused') or (job is not None and job.get('status') == 'paused')):
@@ -714,33 +759,53 @@ def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, st
                 return 'restarted'
         return None
 
-    def probe(path):
-        ctrl = check_controls()
-        if ctrl:
-            stop_flag['value'] = ctrl
-            return
-        if stop_flag['value']:
-            return
-        try:
-            resp = session.get(f"{active_base}{path}", timeout=4, verify=False, allow_redirects=False)
-            if resp.status_code in allowed_codes:
-                size = len(resp.content or b'')
-                line = f"{path:<32} (Status: {resp.status_code}) [Size: {size}]"
-                with hits_lock:
-                    hits.append((path, resp.status_code, size))
-                    raw_lines.append(log_line(line))
-        except Exception:
-            pass
+    while bfs_queue and not stop_flag['value']:
+        prefix, depth = bfs_queue.pop(0)
+        if depth > 0:
+            raw_lines.append(log_line(f"--- [Depth {depth}] Recursing into {prefix}/ ---"))
 
-    with ThreadPoolExecutor(max_workers=threads) as pool:
-        futures = [pool.submit(probe, p) for p in probe_paths]
-        for fut in as_completed(futures):
+        level_dirs = []
+        level_lock = threading.Lock()
+        current_paths = [f"{prefix}{p}" for p in probe_paths]
+
+        def probe(path):
+            ctrl = check_controls()
+            if ctrl:
+                stop_flag['value'] = ctrl
+                return
             if stop_flag['value']:
-                break
+                return
             try:
-                fut.result()
+                resp = session.get(f"{active_base}{path}", timeout=4, verify=False, allow_redirects=False)
+                if resp.status_code in allowed_codes:
+                    size = len(resp.content or b'')
+                    line = f"{path:<36} (Status: {resp.status_code}) [Size: {size}]"
+                    with hits_lock:
+                        if path not in seen_hits:
+                            seen_hits.add(path)
+                            hits.append((path, resp.status_code, size))
+                            raw_lines.append(log_line(line))
+                    clean_p = path.rstrip('/')
+                    if recursive and depth < max_depth and clean_p and not clean_p.lower().endswith(static_file_exts):
+                        with level_lock:
+                            if clean_p not in visited_prefixes:
+                                visited_prefixes.add(clean_p)
+                                level_dirs.append(clean_p)
             except Exception:
                 pass
+
+        with ThreadPoolExecutor(max_workers=threads) as pool:
+            futures = [pool.submit(probe, p) for p in current_paths]
+            for fut in as_completed(futures):
+                if stop_flag['value']:
+                    break
+                try:
+                    fut.result()
+                except Exception:
+                    pass
+
+        for d in level_dirs:
+            bfs_queue.append((d, depth + 1))
 
     if stop_flag['value'] == 'aborted':
         return {'accessible_dirs': 'Scan aborted by user', 'total_found': len(hits), 'findings': ['Scan aborted by user'], 'raw_output': "".join(raw_lines), 'command': command_str}

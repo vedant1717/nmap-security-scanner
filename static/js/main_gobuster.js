@@ -2,16 +2,24 @@ document.addEventListener('DOMContentLoaded', () => {
     const dropZone = document.getElementById('drop-zone');
     const fileInput = document.getElementById('file-input');
     const browseBtn = document.getElementById('browse-btn');
+    const startFileScanBtn = document.getElementById('start-file-scan-btn');
+    const selectedFileLabel = document.getElementById('selected-file-label');
     const manualIpsInput = document.getElementById('manual-ips');
     const concurrencyInput = document.getElementById('concurrency-input');
     const startManualBtn = document.getElementById('start-manual-btn');
     const uploadError = document.getElementById('upload-error');
 
-    const wordlistPresetSelect = document.getElementById('wordlist-preset');
     const wordlistInput = document.getElementById('wordlist-file');
     const extensionsInput = document.getElementById('gobuster-extensions');
     const statusCodesInput = document.getElementById('gobuster-status-codes');
     const threadsInput = document.getElementById('gobuster-threads');
+    const recursiveCheckbox = document.getElementById('gobuster-recursive');
+    const maxDepthSelect = document.getElementById('gobuster-max-depth');
+    const suggestBtn = document.getElementById('suggest-wordlists-btn');
+    const suggestionBox = document.getElementById('wordlist-suggestion-box');
+    const suggestionReasons = document.getElementById('wordlist-suggestion-reasons');
+    const applySuggestionBtn = document.getElementById('apply-suggestion-btn');
+    let lastSuggestion = null;
 
     const uploadSection = document.getElementById('upload-section');
     const progressSection = document.getElementById('progress-section');
@@ -60,6 +68,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentJobId = null;
     let pollInterval = null;
     let latestResults = [];
+    let pendingFile = null;
     const scanDataStore = {};
 
     function getSelectedResultIds() {
@@ -132,9 +141,15 @@ document.addEventListener('DOMContentLoaded', () => {
         formData.append('extensions', extensionsInput ? extensionsInput.value.trim() : '');
         formData.append('status_codes', statusCodesInput ? statusCodesInput.value.trim() : '200,204,301,302,307,401,403');
         formData.append('threads', threadsInput ? threadsInput.value.trim() : '10');
-        formData.append('wordlist_preset', wordlistPresetSelect ? wordlistPresetSelect.value : 'seclists_common.txt');
+        formData.append('recursive', recursiveCheckbox && recursiveCheckbox.checked ? 'true' : 'false');
+        formData.append('max_depth', maxDepthSelect ? maxDepthSelect.value : '2');
+        document.querySelectorAll('.wordlist-preset-cb:checked').forEach(cb => {
+            formData.append('wordlist_presets', cb.value);
+        });
         if (wordlistInput && wordlistInput.files && wordlistInput.files.length > 0) {
-            formData.append('wordlist_file', wordlistInput.files[0]);
+            for (const f of wordlistInput.files) {
+                formData.append('wordlist_file', f);
+            }
         }
     }
 
@@ -167,6 +182,61 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    function applySuggestedWordlists(sugg) {
+        if (!sugg) return;
+        const recSet = new Set(sugg.recommended || []);
+        document.querySelectorAll('.wordlist-preset-cb').forEach(cb => {
+            cb.checked = recSet.has(cb.value);
+        });
+        if (sugg.suggested_extensions && extensionsInput && !extensionsInput.value.trim()) {
+            extensionsInput.value = sugg.suggested_extensions;
+        }
+    }
+
+    function runWordlistSuggestion(autoApply = false) {
+        const targetsText = manualIpsInput ? manualIpsInput.value.trim() : '';
+        if (!targetsText && !pendingFile) {
+            if (!autoApply) showError("Enter targets or select a CSV/Excel file first to get smart wordlist suggestions.");
+            return;
+        }
+        if (suggestBtn) suggestBtn.textContent = 'Analyzing...';
+        const fd = new FormData();
+        if (pendingFile && !targetsText) {
+            fd.append('file', pendingFile);
+        } else {
+            fd.append('targets_text', targetsText);
+        }
+        fetch('/api/suggest_wordlists', { method: 'POST', body: fd })
+            .then(r => r.json())
+            .then(data => {
+                if (suggestBtn) suggestBtn.textContent = 'Smart Suggest Wordlists';
+                if (data.error || !data.recommended) return;
+                lastSuggestion = data;
+                if (suggestionBox && suggestionReasons) {
+                    suggestionBox.classList.remove('hidden');
+                    const countLine = data.targets_analyzed ? `<div><strong>Analyzed:</strong> ${data.targets_analyzed} unique target(s)</div>` : '';
+                    const extNote = data.suggested_extensions ? `<div><strong>Suggested Extensions:</strong> <code>${data.suggested_extensions}</code></div>` : '';
+                    suggestionReasons.innerHTML = countLine + data.reasons.map(r => `<div>• ${r}</div>`).join('') + extNote;
+                }
+                if (autoApply) applySuggestedWordlists(data);
+            })
+            .catch(() => {
+                if (suggestBtn) suggestBtn.textContent = 'Smart Suggest Wordlists';
+            });
+    }
+
+    if (suggestBtn) suggestBtn.addEventListener('click', () => runWordlistSuggestion(true));
+    if (applySuggestionBtn) applySuggestionBtn.addEventListener('click', () => applySuggestedWordlists(lastSuggestion));
+    if (manualIpsInput) {
+        let suggestTimer = null;
+        manualIpsInput.addEventListener('input', () => {
+            clearTimeout(suggestTimer);
+            suggestTimer = setTimeout(() => {
+                if (manualIpsInput.value.trim().length >= 4) runWordlistSuggestion(true);
+            }, 800);
+        });
+    }
+
     if (startManualBtn) {
         startManualBtn.addEventListener('click', () => {
             const targetsText = manualIpsInput ? manualIpsInput.value.trim() : '';
@@ -181,6 +251,19 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    if (startFileScanBtn) {
+        startFileScanBtn.addEventListener('click', () => {
+            if (!pendingFile) {
+                showError("Please select a CSV or Excel (.xlsx) file first.");
+                return;
+            }
+            const formData = new FormData();
+            formData.append('file', pendingFile);
+            appendGobusterOptions(formData);
+            submitGobusterScan(formData);
+        });
+    }
+
     function handleFile(file) {
         uploadError.classList.add('hidden');
         const lower = file.name.toLowerCase();
@@ -188,10 +271,13 @@ document.addEventListener('DOMContentLoaded', () => {
             showError("Please upload a CSV or Excel (.xlsx) file.");
             return;
         }
-        const formData = new FormData();
-        formData.append('file', file);
-        appendGobusterOptions(formData);
-        submitGobusterScan(formData);
+        pendingFile = file;
+        if (selectedFileLabel) {
+            selectedFileLabel.textContent = `Selected: ${file.name} — review smart suggestions below, then click Start File Scan.`;
+            selectedFileLabel.classList.remove('hidden');
+        }
+        if (startFileScanBtn) startFileScanBtn.classList.remove('hidden');
+        runWordlistSuggestion(true);
     }
 
     function showUploadSection() {
