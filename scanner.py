@@ -3,6 +3,7 @@ import re
 import time
 import requests
 import os
+import signal
 import uuid
 import threading
 from datetime import datetime
@@ -54,7 +55,96 @@ def generate_recommendations(findings, version="Unknown", secure_ciphers=None):
         return "It is recommended to " + ", and to ".join(recs) + "."
     return "It is recommended to maintain the current secure configuration."
 
-def scan_ip(ip, port, job=None):
+def _set_process_paused(process, paused):
+    """Suspend or resume a running subprocess across Windows and POSIX."""
+    try:
+        if os.name == 'nt':
+            import ctypes
+            PROCESS_SUSPEND_RESUME = 0x0800
+            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_SUSPEND_RESUME, False, process.pid)
+            if handle:
+                try:
+                    if paused:
+                        ctypes.windll.ntdll.NtSuspendProcess(handle)
+                    else:
+                        ctypes.windll.ntdll.NtResumeProcess(handle)
+                finally:
+                    ctypes.windll.kernel32.CloseHandle(handle)
+        else:
+            os.kill(process.pid, signal.SIGSTOP if paused else signal.SIGCONT)
+    except Exception:
+        pass
+
+
+def _run_nmap_process(cmd, job=None, target_ctx=None, stdin_devnull=False):
+    """Execute a subprocess command while streaming output and honoring job/target controls."""
+    popen_kwargs = {
+        'stdout': subprocess.PIPE,
+        'stderr': subprocess.STDOUT,
+        'text': True,
+    }
+    if stdin_devnull:
+        popen_kwargs['stdin'] = subprocess.DEVNULL
+
+    process = subprocess.Popen(cmd, **popen_kwargs)
+    output_buffer = []
+    ctx = target_ctx if target_ctx is not None else job
+    is_suspended = False
+
+    if ctx is not None:
+        ctx['current_process'] = process
+        ctx['live_output'] = ''
+
+    def reader():
+        for line in process.stdout:
+            output_buffer.append(line)
+            if ctx is not None:
+                ctx['live_output'] += line
+
+    reader_thread = threading.Thread(target=reader)
+    reader_thread.daemon = True
+    reader_thread.start()
+
+    while process.poll() is None:
+        if job is not None and job.get('status') == 'aborted':
+            if is_suspended:
+                _set_process_paused(process, False)
+            process.kill()
+            return 'aborted', ''
+        if ctx is not None and ctx.get('abort_current'):
+            if is_suspended:
+                _set_process_paused(process, False)
+            process.kill()
+            ctx['abort_current'] = False
+            return 'aborted', ''
+        if ctx is not None and ctx.get('skip_current'):
+            if is_suspended:
+                _set_process_paused(process, False)
+            process.kill()
+            ctx['skip_current'] = False
+            return 'skipped', ''
+        if ctx is not None and ctx.get('restart_current'):
+            if is_suspended:
+                _set_process_paused(process, False)
+            process.kill()
+            ctx['restart_current'] = False
+            ctx['restarted'] = True
+            return 'restarted', ''
+        if ctx is not None:
+            want_paused = bool(ctx.get('paused')) or (job is not None and job.get('status') == 'paused')
+            if want_paused and not is_suspended:
+                _set_process_paused(process, True)
+                is_suspended = True
+            elif not want_paused and is_suspended:
+                _set_process_paused(process, False)
+                is_suspended = False
+        time.sleep(0.4)
+
+    reader_thread.join()
+    return 'ok', "".join(output_buffer)
+
+
+def scan_ip(ip, port, job=None, target_ctx=None):
     sanitized_port = re.sub(r'[^0-9,\-]', '', str(port))
     sanitized_port = re.sub(r',+', ',', sanitized_port).strip(',')
     if not sanitized_port:
@@ -64,57 +154,38 @@ def scan_ip(ip, port, job=None):
     command_str = " ".join(cmd)
     
     try:
-        # Running nmap command with dynamic polling against job status
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        state, output = _run_nmap_process(cmd, job=job, target_ctx=target_ctx)
+        if state == 'aborted':
+            return {
+                'service': 'Aborted',
+                'version': 'N/A',
+                'findings': ['Scan aborted by user'],
+                'recommendation': 'N/A',
+                'raw_output': 'Process deliberately killed mid-scan.',
+                'command': command_str
+            }
+        if state == 'skipped':
+            return {
+                'service': 'Skipped',
+                'version': 'N/A',
+                'findings': ['Manually skipped by user'],
+                'recommendation': 'N/A',
+                'raw_output': 'Scan skipped per user request.',
+                'command': command_str
+            }
+        if state == 'restarted':
+            return None
         
-        output_buffer = []
-        if job is not None:
-            job['current_process'] = process
-            job['live_output'] = ''
-            
-        def reader():
-            for line in process.stdout:
-                output_buffer.append(line)
-                if job is not None:
-                    job['live_output'] += line
-                    
-        reader_thread = threading.Thread(target=reader)
-        reader_thread.daemon = True
-        reader_thread.start()
-            
-        while process.poll() is None:
-            if job is not None:
-                if job.get('status') == 'aborted':
-                    process.kill()
-                    return {
-                        'service': 'Aborted',
-                        'version': 'N/A',
-                        'findings': ['Scan aborted by user'],
-                        'recommendation': 'N/A',
-                        'raw_output': 'Process deliberately killed mid-scan.',
-                        'command': command_str
-                    }
-                if job.get('skip_current'):
-                    process.kill()
-                    job['skip_current'] = False
-                    return {
-                        'service': 'Skipped',
-                        'version': 'N/A',
-                        'findings': ['Manually skipped by user'],
-                        'recommendation': 'N/A',
-                        'raw_output': 'Scan skipped per user request.',
-                        'command': command_str
-                    }
-                if job.get('restart_current'):
-                    process.kill()
-                    job['restart_current'] = False
-                    job['restarted'] = True
-                    return None
-            time.sleep(0.5)
-            
-        reader_thread.join()
-        output = "".join(output_buffer)
-        
+        if "Failed to resolve" in output:
+            return {
+                'service': 'Error',
+                'version': 'N/A',
+                'findings': ['DNS resolution failed (could not resolve hostname)'],
+                'recommendation': 'Verify the hostname spelling, DNS settings, or VPN connectivity.',
+                'raw_output': output,
+                'command': command_str
+            }
+
         # Check if host is down or port is filtered/closed
         if "Host seems down" in output or f"{port}/tcp closed" in output or f"{port}/tcp filtered" in output:
             return {
@@ -227,7 +298,7 @@ def parse_output(output):
         
     return service, version, findings, secure_ciphers
 
-def scan_all_ports(ip, job=None):
+def scan_all_ports(ip, job=None, target_ctx=None):
     cmd = ["nmap", "-Pn", "--open", "--stats-every", "3s"]
     
     port_arg = "-p-"
@@ -246,49 +317,29 @@ def scan_all_ports(ip, job=None):
     command_str = " ".join(cmd)
         
     try:
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        state, output = _run_nmap_process(cmd, job=job, target_ctx=target_ctx)
+        if state == 'aborted':
+            return {
+                'open_ports': 'Scan aborted by user',
+                'raw_output': 'Process deliberately killed mid-scan.',
+                'command': command_str
+            }
+        if state == 'skipped':
+            return {
+                'open_ports': 'Skipped',
+                'raw_output': 'Scan skipped.',
+                'command': command_str
+            }
+        if state == 'restarted':
+            return None
         
-        output_buffer = []
-        if job is not None:
-            job['current_process'] = process
-            job['live_output'] = ''
-            
-        def reader():
-            for line in process.stdout:
-                output_buffer.append(line)
-                if job is not None:
-                    job['live_output'] += line
-                    
-        reader_thread = threading.Thread(target=reader)
-        reader_thread.daemon = True
-        reader_thread.start()
-            
-        while process.poll() is None:
-            if job is not None and job.get('status') == 'aborted':
-                process.kill()
-                return {
-                    'open_ports': 'Scan aborted by user',
-                    'raw_output': 'Process deliberately killed mid-scan.',
-                    'command': command_str
-                }
-            if job is not None and job.get('skip_current'):
-                process.kill()
-                job['skip_current'] = False
-                return {
-                    'open_ports': 'Skipped',
-                    'raw_output': 'Scan skipped.',
-                    'command': command_str
-                }
-            if job is not None and job.get('restart_current'):
-                process.kill()
-                job['restart_current'] = False
-                job['restarted'] = True
-                return None
-            time.sleep(0.5)
-            
-        reader_thread.join()
-        output = "".join(output_buffer)
-        
+        if "Failed to resolve" in output:
+            return {
+                'open_ports': 'Failed to resolve hostname',
+                'raw_output': output,
+                'command': command_str
+            }
+
         if "Host seems down" in output:
             return {
                 'open_ports': 'Host down',
@@ -317,55 +368,30 @@ def scan_all_ports(ip, job=None):
             'command': command_str
         }
 
-def scan_ip_accessibility(ip, job=None):
+def scan_ip_accessibility(ip, job=None, target_ctx=None):
     cmd = ["nmap", "-sn", "-n", "--stats-every", "3s", ip]
     command_str = " ".join(cmd)
         
     try:
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        state, output = _run_nmap_process(cmd, job=job, target_ctx=target_ctx)
+        if state == 'aborted':
+            return {
+                'accessibility': 'Scan aborted by user',
+                'raw_output': 'Process deliberately killed mid-scan.',
+                'command': command_str
+            }
+        if state == 'skipped':
+            return {
+                'accessibility': 'Skipped',
+                'raw_output': 'Scan skipped.',
+                'command': command_str
+            }
+        if state == 'restarted':
+            return None
         
-        output_buffer = []
-        if job is not None:
-            job['current_process'] = process
-            job['live_output'] = ''
-            
-        def reader():
-            for line in process.stdout:
-                output_buffer.append(line)
-                if job is not None:
-                    job['live_output'] += line
-                    
-        reader_thread = threading.Thread(target=reader)
-        reader_thread.daemon = True
-        reader_thread.start()
-            
-        while process.poll() is None:
-            if job is not None and job.get('status') == 'aborted':
-                process.kill()
-                return {
-                    'accessibility': 'Scan aborted by user',
-                    'raw_output': 'Process deliberately killed mid-scan.',
-                    'command': command_str
-                }
-            if job is not None and job.get('skip_current'):
-                process.kill()
-                job['skip_current'] = False
-                return {
-                    'accessibility': 'Skipped',
-                    'raw_output': 'Scan skipped.',
-                    'command': command_str
-                }
-            if job is not None and job.get('restart_current'):
-                process.kill()
-                job['restart_current'] = False
-                job['restarted'] = True
-                return None
-            time.sleep(0.5)
-            
-        reader_thread.join()
-        output = "".join(output_buffer)
-        
-        if "Host is up" in output:
+        if "Failed to resolve" in output:
+            accessibility = "Failed to resolve hostname"
+        elif "Host is up" in output:
             accessibility = "Accessible"
         elif "Host seems down" in output:
             accessibility = "Not Accessible"
@@ -449,7 +475,7 @@ def parse_automator_findings(output):
             
     return ", ".join(open_ports) if open_ports else "No open ports found", findings
 
-def scan_nmap_automator(ip, scan_type, job_id=None, job=None):
+def scan_nmap_automator(ip, scan_type, job_id=None, job=None, target_ctx=None):
     # Ensure scan_type is valid
     valid_types = ['network', 'port', 'script', 'full', 'udp', 'vulns', 'recon', 'all']
     s_type = scan_type.lower()
@@ -465,54 +491,26 @@ def scan_nmap_automator(ip, scan_type, job_id=None, job=None):
     
     try:
         # Run subprocess with DEVNULL stdin to make head -n 1 non-blocking
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True)
+        state, output = _run_nmap_process(cmd, job=job, target_ctx=target_ctx, stdin_devnull=True)
+        if state == 'aborted':
+            return {
+                'open_ports': 'Scan aborted by user',
+                'findings': ['Scan aborted by user'],
+                'raw_output': 'Process deliberately killed mid-scan.',
+                'command': command_str
+            }
+        if state == 'skipped':
+            return {
+                'open_ports': 'Skipped',
+                'findings': ['Manually skipped by user'],
+                'raw_output': 'Scan skipped per user request.',
+                'command': command_str
+            }
+        if state == 'restarted':
+            return None
         
-        output_buffer = []
-        if job is not None:
-            job['current_process'] = process
-            job['live_output'] = ''
-            
-        def reader():
-            for line in process.stdout:
-                output_buffer.append(line)
-                if job is not None:
-                    job['live_output'] += line
-                    
-        reader_thread = threading.Thread(target=reader)
-        reader_thread.daemon = True
-        reader_thread.start()
-        
-        while process.poll() is None:
-            if job is not None:
-                if job.get('status') == 'aborted':
-                    process.kill()
-                    return {
-                        'open_ports': 'Scan aborted by user',
-                        'findings': ['Scan aborted by user'],
-                        'raw_output': 'Process deliberately killed mid-scan.',
-                        'command': command_str
-                    }
-                if job.get('skip_current'):
-                    process.kill()
-                    job['skip_current'] = False
-                    return {
-                        'open_ports': 'Skipped',
-                        'findings': ['Manually skipped by user'],
-                        'raw_output': 'Scan skipped per user request.',
-                        'command': command_str
-                    }
-                if job.get('restart_current'):
-                    process.kill()
-                    job['restart_current'] = False
-                    job['restarted'] = True
-                    return None
-            time.sleep(0.5)
-            
-        reader_thread.join()
-        output = "".join(output_buffer)
-        
-        # Check if host is down
-        if "Host seems down" in output or "Could not resolve IP" in output:
+        # Check if host is down or unresolvable
+        if "Host seems down" in output or "Could not resolve IP" in output or "Failed to resolve" in output:
             return {
                 'open_ports': 'Host down/unresolvable',
                 'findings': ['Host is unreachable or IP could not be resolved'],

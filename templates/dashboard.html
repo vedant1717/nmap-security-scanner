@@ -48,6 +48,21 @@
 </head>
 <body>
     <div class="glass-bg"></div>
+    <aside class="resource-card" id="resource-card">
+        <h4>System Resources</h4>
+        <div class="resource-metric">
+            <div class="resource-metric-header"><span>CPU</span><span id="res-cpu-text">0%</span></div>
+            <div class="resource-bar-bg"><div class="resource-bar-fill" id="res-cpu-bar"></div></div>
+        </div>
+        <div class="resource-metric">
+            <div class="resource-metric-header"><span>RAM</span><span id="res-ram-text">0%</span></div>
+            <div class="resource-bar-bg"><div class="resource-bar-fill" id="res-ram-bar"></div></div>
+        </div>
+        <div class="resource-meta">
+            <span id="res-cores-text">Cores: -</span>
+            <span id="res-active-text">Active Scans: 0</span>
+        </div>
+    </aside>
     <div class="container">
         <header class="glass-panel text-center" style="position: relative;">
             <a href="{{ url_for('logout') }}" class="btn btn-sm" style="position: absolute; right: 20px; top: 20px; text-decoration: none;">Logout</a>
@@ -76,10 +91,16 @@
                 <p>Execute complete automated scans via nmapAutomator.sh. Supports customizable scan types (Port, Vulns, Script, Full, UDP, Recon, All) with detailed output highlighting.</p>
             </a>
         </main>
+
+        <section class="glass-panel hidden" id="dashboard-jobs-panel" style="margin-top: 2rem;">
+            <h2 style="margin-bottom: 1rem; color: var(--accent-blue); font-size: 1.3rem;">Active & Recent Scans</h2>
+            <div id="dashboard-jobs-list" class="queue-list" style="max-height: 360px;"></div>
+        </section>
     </div>
     
     <footer class="text-center" style="margin-top: 2rem; padding: 1rem; color: var(--text-secondary); font-size: 0.875rem;">
         &copy; Copyright at Vedant Patil
     </footer>
+    <script src="{{ url_for('static', filename='js/queue_ui.js') }}"></script>
 </body>
 </html>

@@ -211,3 +211,165 @@ tr:hover { background: rgba(255,255,255,0.02); }
     overflow-y: auto; flex-grow: 1;
     border: 1px solid rgba(255,255,255,0.1);
 }
+
+/* Queue & Active Target Management */
+.queue-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.25rem;
+    margin-top: 1.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+@media (max-width: 768px) {
+    .queue-grid { grid-template-columns: 1fr; }
+}
+.queue-column h3 {
+    font-size: 0.95rem;
+    margin-bottom: 0.75rem;
+    color: var(--accent-blue);
+}
+.queue-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-height: 220px;
+    overflow-y: auto;
+}
+.queue-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.55rem 0.75rem;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+}
+.queue-item-info {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+.queue-target-name {
+    font-family: monospace;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.queue-item-actions {
+    display: flex;
+    gap: 0.4rem;
+    flex-shrink: 0;
+}
+.queue-empty {
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    padding: 0.5rem 0;
+}
+
+/* Tabbed Live CLI */
+.live-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+}
+.live-tab-btn {
+    padding: 0.4rem 0.8rem;
+    font-size: 0.82rem;
+    font-family: monospace;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 6px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+.live-tab-btn:hover {
+    color: #fff;
+    background: rgba(88, 166, 255, 0.15);
+}
+.live-tab-btn.active {
+    color: #fff;
+    background: rgba(88, 166, 255, 0.28);
+    border-color: rgba(88, 166, 255, 0.7);
+}
+.bulk-actions-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+/* System Resource Monitor Side Card */
+.resource-card {
+    position: fixed;
+    right: 20px;
+    top: 90px;
+    width: 240px;
+    background: rgba(22, 27, 34, 0.85);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--glass-border);
+    border-radius: 14px;
+    padding: 1rem 1.1rem;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+    z-index: 900;
+    font-size: 0.85rem;
+}
+.resource-card h4 {
+    font-size: 0.9rem;
+    color: var(--accent-blue);
+    margin-bottom: 0.75rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.resource-metric {
+    margin-bottom: 0.7rem;
+}
+.resource-metric-header {
+    display: flex;
+    justify-content: space-between;
+    color: var(--text-primary);
+    margin-bottom: 0.25rem;
+    font-weight: 500;
+}
+.resource-bar-bg {
+    width: 100%;
+    height: 7px;
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+    overflow: hidden;
+}
+.resource-bar-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #2ea043, #58a6ff);
+    transition: width 0.4s ease, background 0.3s ease;
+}
+.resource-meta {
+    display: flex;
+    justify-content: space-between;
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    padding-top: 0.4rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+@media (max-width: 1520px) {
+    .resource-card {
+        position: static;
+        width: 100%;
+        max-width: 1200px;
+        margin: 0 auto 1rem auto;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 0.75rem;
+        align-items: center;
+    }
+    .resource-card h4 { margin-bottom: 0; }
+    .resource-metric { margin-bottom: 0; }
+    .resource-meta { border-top: none; padding-top: 0; }
+}

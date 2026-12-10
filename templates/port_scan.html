@@ -21,6 +21,21 @@
 </head>
 <body>
     <div class="glass-bg"></div>
+    <aside class="resource-card" id="resource-card">
+        <h4>System Resources</h4>
+        <div class="resource-metric">
+            <div class="resource-metric-header"><span>CPU</span><span id="res-cpu-text">0%</span></div>
+            <div class="resource-bar-bg"><div class="resource-bar-fill" id="res-cpu-bar"></div></div>
+        </div>
+        <div class="resource-metric">
+            <div class="resource-metric-header"><span>RAM</span><span id="res-ram-text">0%</span></div>
+            <div class="resource-bar-bg"><div class="resource-bar-fill" id="res-ram-bar"></div></div>
+        </div>
+        <div class="resource-meta">
+            <span id="res-cores-text">Cores: -</span>
+            <span id="res-active-text">Active Scans: 0</span>
+        </div>
+    </aside>
     
     <div class="container">
         <header class="glass-panel text-center" style="position: relative;">
@@ -41,6 +56,19 @@
                         <p class="text-sm">Requirements: Must contain an 'IP' column</p>
                         <input type="file" id="file-input" accept=".csv" class="hidden">
                         <button class="btn btn-primary" id="browse-btn">Browse Files</button>
+                    </div>
+                </div>
+
+                <div style="margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid rgba(255,255,255,0.1);">
+                    <h3 style="margin-bottom: 0.5rem; color: var(--text-primary); font-size: 1.1rem;">Or Enter Multiple IPs Manually</h3>
+                    <p style="margin-bottom: 0.75rem; color: var(--text-secondary); font-size: 0.9rem;">Enter multiple IPs separated by new lines, commas, or spaces.</p>
+                    <textarea id="manual-ips" rows="4" placeholder="192.168.1.1&#10;192.168.1.2, 192.168.1.3&#10;10.0.0.0/24" style="width: 100%; padding: 0.75rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.25); color: #fff; font-family: monospace; resize: vertical;"></textarea>
+                    <div style="display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-end; margin-top: 1rem;">
+                        <div>
+                            <label for="concurrency-input" style="display: block; font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 0.35rem;">Parallel Scans (Concurrent IPs)</label>
+                            <input type="number" id="concurrency-input" min="1" max="50" value="3" style="width: 140px; padding: 0.6rem 0.75rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.25); color: #fff;">
+                        </div>
+                        <button class="btn btn-primary" id="start-manual-btn" type="button">Start Manual Scan</button>
                     </div>
                 </div>
 
@@ -65,6 +93,11 @@
                 </div>
                 
                 <div id="upload-error" class="error-msg hidden"></div>
+
+                <div id="saved-jobs-panel" class="hidden" style="margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid rgba(255,255,255,0.1);">
+                    <h3 style="margin-bottom: 0.75rem; color: var(--accent-blue); font-size: 1.05rem;">Saved / Interrupted Scans (Power-Cut Recovery)</h3>
+                    <div id="saved-jobs-list" class="queue-list"></div>
+                </div>
             </section>
 
             <!-- Progress Section -->
@@ -83,19 +116,44 @@
                     <button class="btn btn-sm" id="live-btn" style="background: rgba(136, 146, 176, 0.2); border-color: rgba(136, 146, 176, 0.5);">Live CLI View</button>
                     <button class="btn btn-sm" id="troubleshoot-btn" style="background: rgba(88, 166, 255, 0.2); border-color: rgba(88, 166, 255, 0.5);">Troubleshoot Scan</button>
                     <button class="btn btn-sm" id="abort-btn" style="background: rgba(248, 81, 73, 0.2); border-color: rgba(248, 81, 73, 0.5);">Abort Scan</button>
+                    <div style="display: inline-flex; align-items: center; gap: 0.45rem; margin-left: auto;">
+                        <label for="live-concurrency-input" style="font-size: 0.85rem; color: var(--text-secondary);">Parallel:</label>
+                        <input type="number" id="live-concurrency-input" min="1" max="50" value="3" style="width: 68px; padding: 0.35rem 0.5rem; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.3); color: #fff;">
+                        <button class="btn btn-sm" id="update-concurrency-btn" type="button" style="background: rgba(88, 166, 255, 0.2); border-color: rgba(88, 166, 255, 0.5);">Apply</button>
+                    </div>
+                </div>
+
+                <div id="target-queue-panel" class="queue-grid hidden">
+                    <div class="queue-column">
+                        <h3>Ongoing Scans (Parallel)</h3>
+                        <div id="active-targets-list" class="queue-list"></div>
+                    </div>
+                    <div class="queue-column">
+                        <h3>Upcoming Queue</h3>
+                        <div id="upcoming-targets-list" class="queue-list"></div>
+                    </div>
                 </div>
             </section>
 
             <!-- Results Section -->
             <section class="glass-panel hidden" id="results-section">
-                <div class="flex-between">
+                <div class="flex-between" style="flex-wrap: wrap; gap: 0.75rem;">
                     <h2>Scan Results</h2>
-                    <button class="btn btn-success hidden" id="download-btn">Download CSV Report</button>
+                    <div class="bulk-actions-bar">
+                        <label id="zip-splitter-wrap" class="hidden" style="display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer; margin-right: 0.25rem;">
+                            <input type="checkbox" id="zip-splitter-toggle"> Zip Splitter (5 MB max)
+                        </label>
+                        <button class="btn btn-sm hidden" id="download-bulk-html-btn" style="background: rgba(88, 166, 255, 0.2); border-color: rgba(88, 166, 255, 0.5);">Download Selected HTML (.zip)</button>
+                        <button class="btn btn-sm hidden" id="download-bulk-png-btn" style="background: rgba(137, 87, 229, 0.25); border-color: rgba(137, 87, 229, 0.55);">Download PNGs (.zip)</button>
+                        <button class="btn btn-sm hidden" id="download-bulk-png-sep-btn" style="background: rgba(46, 160, 67, 0.2); border-color: rgba(46, 160, 67, 0.5);">Download PNGs (Separate)</button>
+                        <button class="btn btn-success hidden" id="download-btn">Download CSV Report</button>
+                    </div>
                 </div>
                 <div class="table-container">
                     <table id="results-table">
                         <thead>
                             <tr>
+                                <th style="width: 36px;"><input type="checkbox" id="select-all-results" title="Select All"></th>
                                 <th>IP Address</th>
                                 <th>Open Ports</th>
                                 <th>Action</th>
@@ -155,10 +213,12 @@
                 <h3>Live NMAP Console</h3>
                 <button class="close-btn" id="close-live-modal">&times;</button>
             </div>
+            <div id="live-tabs" class="live-tabs"></div>
             <pre class="terminal" id="live-output" style="height: 400px; overflow-y: auto; background: #000; color: #0f0; margin-top: 1rem; padding: 1rem; white-space: pre-wrap; font-size: 0.9rem;">Waiting for output...</pre>
         </div>
     </div>
 
+    <script src="{{ url_for('static', filename='js/queue_ui.js') }}"></script>
     <script src="{{ url_for('static', filename='js/main_ports.js') }}"></script>
 </body>
 </html>

@@ -2,6 +2,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const dropZone = document.getElementById('drop-zone');
     const fileInput = document.getElementById('file-input');
     const browseBtn = document.getElementById('browse-btn');
+    const manualIpsInput = document.getElementById('manual-ips');
+    const concurrencyInput = document.getElementById('concurrency-input');
+    const startManualBtn = document.getElementById('start-manual-btn');
     const uploadError = document.getElementById('upload-error');
     
     const uploadSection = document.getElementById('upload-section');
@@ -14,6 +17,12 @@ document.addEventListener('DOMContentLoaded', () => {
     
     const resultsBody = document.getElementById('results-body');
     const downloadBtn = document.getElementById('download-btn');
+    const downloadBulkHtmlBtn = document.getElementById('download-bulk-html-btn');
+    const downloadBulkPngBtn = document.getElementById('download-bulk-png-btn');
+    const downloadBulkPngSepBtn = document.getElementById('download-bulk-png-sep-btn');
+    const zipSplitterWrap = document.getElementById('zip-splitter-wrap');
+    const zipSplitterToggle = document.getElementById('zip-splitter-toggle');
+    const selectAllCheckbox = document.getElementById('select-all-results');
     
     const pauseBtn = document.getElementById('pause-btn');
     const resumeBtn = document.getElementById('resume-btn');
@@ -70,14 +79,63 @@ document.addEventListener('DOMContentLoaded', () => {
     // Live CLI Elements
     const liveModal = document.getElementById('live-modal');
     const closeLiveModal = document.getElementById('close-live-modal');
+    const liveTabs = document.getElementById('live-tabs');
     const liveOutput = document.getElementById('live-output');
     let liveInterval = null;
 
     let currentJobId = null;
     let pollInterval = null;
+    let latestResults = [];
     
     // Store results to view raw outputs later
     const scanDataStore = {};
+
+    function getSelectedResultIds() {
+        return Array.from(document.querySelectorAll('.result-select:checked'))
+            .map(cb => cb.dataset.id)
+            .filter(Boolean);
+    }
+
+    if (selectAllCheckbox) {
+        selectAllCheckbox.addEventListener('change', () => {
+            document.querySelectorAll('.result-select').forEach(cb => {
+                cb.checked = selectAllCheckbox.checked;
+            });
+        });
+    }
+
+    if (downloadBulkHtmlBtn) {
+        downloadBulkHtmlBtn.onclick = () => {
+            const split = zipSplitterToggle ? zipSplitterToggle.checked : false;
+            if (currentJobId) ScanQueueUI.downloadBulkHtmlZip(currentJobId, getSelectedResultIds(), split);
+        };
+    }
+
+    if (downloadBulkPngBtn) {
+        downloadBulkPngBtn.onclick = () => {
+            const split = zipSplitterToggle ? zipSplitterToggle.checked : false;
+            if (currentJobId) ScanQueueUI.downloadBulkPngZip('port', latestResults, getSelectedResultIds(), currentJobId, split);
+        };
+    }
+
+    if (downloadBulkPngSepBtn) {
+        downloadBulkPngSepBtn.onclick = () => {
+            if (currentJobId) ScanQueueUI.downloadBulkPngSeparate('port', latestResults, getSelectedResultIds());
+        };
+    }
+
+    function attachJob(jobId) {
+        currentJobId = jobId;
+        localStorage.setItem('nmap_active_job_port', jobId);
+        uploadSection.classList.add('hidden');
+        progressSection.classList.remove('hidden');
+        scanActions.classList.remove('hidden');
+        startPolling();
+    }
+
+    if (window.ScanQueueUI) {
+        ScanQueueUI.loadRecoverableJobs('port', attachJob);
+    }
 
     // Upload Handlers
     browseBtn.addEventListener('click', () => fileInput.click());
@@ -106,6 +164,59 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    function getConcurrency() {
+        const val = parseInt(concurrencyInput ? concurrencyInput.value : '1', 10);
+        if (isNaN(val) || val < 1) return 1;
+        return Math.min(val, 50);
+    }
+
+    function submitPortScan(formData) {
+        uploadError.classList.add('hidden');
+        // Hide upload, show progress
+        uploadSection.classList.add('hidden');
+        progressSection.classList.remove('hidden');
+        scanActions.classList.remove('hidden');
+        pauseBtn.classList.remove('hidden');
+        resumeBtn.classList.add('hidden');
+
+        fetch('/api/upload_ports', {
+            method: 'POST',
+            body: formData
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (data.error) {
+                showUploadSection();
+                showError(data.error);
+            } else {
+                currentJobId = data.job_id;
+                localStorage.setItem('nmap_active_job_port', currentJobId);
+                startPolling();
+            }
+        })
+        .catch(err => {
+            showUploadSection();
+            showError("Network error: Could not contact server.");
+        });
+    }
+
+    if (startManualBtn) {
+        startManualBtn.addEventListener('click', () => {
+            const targetsText = manualIpsInput ? manualIpsInput.value.trim() : '';
+            if (!targetsText) {
+                showError("Please enter at least one IP address.");
+                return;
+            }
+            const customPorts = document.getElementById('custom-ports').value.trim();
+            const formData = new FormData();
+            formData.append('targets_text', targetsText);
+            formData.append('timing', selectedTiming);
+            formData.append('ports', customPorts);
+            formData.append('concurrency', getConcurrency());
+            submitPortScan(formData);
+        });
+    }
+
     function handleFile(file) {
         uploadError.classList.add('hidden');
         if (!file.name.toLowerCase().endsWith('.csv')) {
@@ -118,32 +229,8 @@ document.addEventListener('DOMContentLoaded', () => {
         formData.append('file', file);
         formData.append('timing', selectedTiming);
         formData.append('ports', customPorts);
-        
-        // Hide upload, show progress
-        uploadSection.classList.add('hidden');
-        progressSection.classList.remove('hidden');
-        scanActions.classList.remove('hidden');
-        pauseBtn.classList.remove('hidden');
-        resumeBtn.classList.add('hidden');
-        
-        fetch('/api/upload_ports', {
-            method: 'POST',
-            body: formData
-        })
-        .then(res => res.json())
-        .then(data => {
-            if (data.error) {
-                showUploadSection();
-                showError(data.error);
-            } else {
-                currentJobId = data.job_id;
-                startPolling();
-            }
-        })
-        .catch(err => {
-            showUploadSection();
-            showError("Network error: Could not contact server.");
-        });
+        formData.append('concurrency', getConcurrency());
+        submitPortScan(formData);
     }
 
     function showUploadSection() {
@@ -157,34 +244,54 @@ document.addEventListener('DOMContentLoaded', () => {
         uploadError.classList.remove('hidden');
     }
 
+    function pollOnce() {
+        if (!currentJobId) return;
+        fetch(`/api/status/${currentJobId}`)
+            .then(res => res.json())
+            .then(data => {
+                if (data.error) {
+                    clearInterval(pollInterval);
+                    return;
+                }
+                updateProgress(data);
+            })
+            .catch(err => console.error(err));
+    }
+
     function startPolling() {
         if (pollInterval) clearInterval(pollInterval);
         resultsBody.innerHTML = '';
+        latestResults = [];
+        if (selectAllCheckbox) selectAllCheckbox.checked = false;
         resultsSection.classList.remove('hidden');
-        
-        pollInterval = setInterval(() => {
-            fetch(`/api/status/${currentJobId}`)
-                .then(res => res.json())
-                .then(data => {
-                    if (data.error) {
-                        clearInterval(pollInterval);
-                        return;
-                    }
-                    updateProgress(data);
-                })
-                .catch(err => console.error(err));
-        }, 2000); // Poll every 2 seconds
+        pollOnce();
+        pollInterval = setInterval(pollOnce, 2000); // Poll every 2 seconds
     }
 
     function updateProgress(data) {
-        const { total, completed, results, status } = data;
+        const { total, completed, results, status, active_targets } = data;
+        latestResults = results || [];
         
         scanCount.textContent = `${completed} / ${total}`;
         progressBar.style.width = `${total > 0 ? (completed / total) * 100 : 0}%`;
+
+        if (results.length > 0) {
+            if (zipSplitterWrap) zipSplitterWrap.classList.remove('hidden');
+            if (downloadBulkHtmlBtn) downloadBulkHtmlBtn.classList.remove('hidden');
+            if (downloadBulkPngBtn) downloadBulkPngBtn.classList.remove('hidden');
+            if (downloadBulkPngSepBtn) downloadBulkPngSepBtn.classList.remove('hidden');
+        }
+
+        if (window.ScanQueueUI) {
+            ScanQueueUI.renderTargetQueue(currentJobId, data, pollOnce);
+        }
         
-        if (status === 'completed' || status === 'aborted') {
+        if (status === 'completed' || status === 'aborted' || status === 'interrupted') {
             clearInterval(pollInterval);
-            scanStatusText.textContent = status === 'completed' ? "Scan Completed!" : "Scan Aborted.";
+            if (status === 'completed' || status === 'aborted') {
+                localStorage.removeItem('nmap_active_job_port');
+            }
+            scanStatusText.textContent = status === 'completed' ? "Scan Completed!" : (status === 'interrupted' ? "Scan Interrupted." : "Scan Aborted.");
             scanActions.classList.add('hidden');
             downloadBtn.classList.remove('hidden');
             downloadBtn.onclick = () => {
@@ -199,7 +306,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if(troubleshootBtn) troubleshootBtn.classList.add('hidden');
             if(liveBtn) liveBtn.classList.add('hidden');
         } else {
-            scanStatusText.textContent = "Scanning...";
+            if (active_targets && active_targets.length > 0) {
+                const labels = active_targets.map(t => typeof t === 'string' ? t : t.target);
+                const preview = labels.slice(0, 4).join(', ') + (labels.length > 4 ? ` (+${labels.length - 4} more)` : '');
+                scanStatusText.textContent = `Scanning (${labels.length} parallel): ${preview}`;
+            } else {
+                scanStatusText.textContent = "Scanning...";
+            }
             pauseBtn.classList.remove('hidden');
             resumeBtn.classList.add('hidden');
             if(troubleshootBtn) troubleshootBtn.classList.remove('hidden');
@@ -215,6 +328,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 scanDataStore[key] = res; // Save for modal
                 
                 const tr = document.createElement('tr');
+
+                const checkTd = document.createElement('td');
+                const cb = document.createElement('input');
+                cb.type = 'checkbox';
+                cb.className = 'result-select';
+                cb.dataset.id = res.id || '';
+                checkTd.appendChild(cb);
                 
                 // IP
                 const targetTd = document.createElement('td');
@@ -242,18 +362,24 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 const dlBtn = document.createElement('button');
                 dlBtn.className = 'btn-sm';
-                dlBtn.textContent = 'Download Output (.html)';
+                dlBtn.textContent = 'Download HTML';
+                dlBtn.style.marginRight = '0.5rem';
                 dlBtn.onclick = () => {
-                    // We can reuse the same download_raw endpoint but supply a dummy port 'all' since we index it by ip in this job!
-                    // Wait, our backend download_raw checks `if res['ip'] == ip and res['port'] == port:`
-                    // Port scanning doesn't have `res['port']` strictly in the JSON object returned by api/status.
-                    // So we must fix download_raw logic or just direct to a new /download_ports_raw endpoint!
                     window.location.href = `/api/download_ports_raw/${currentJobId}/${res.ip}`;
+                };
+
+                const pngBtn = document.createElement('button');
+                pngBtn.className = 'btn-sm';
+                pngBtn.textContent = 'Download PNG';
+                pngBtn.onclick = () => {
+                    if (window.ScanQueueUI) ScanQueueUI.downloadSinglePng('port', res);
                 };
                 
                 actionTd.appendChild(viewBtn);
                 actionTd.appendChild(dlBtn);
+                actionTd.appendChild(pngBtn);
                 
+                tr.appendChild(checkTd);
                 tr.appendChild(targetTd);
                 tr.appendChild(portsTd);
                 tr.appendChild(actionTd);
@@ -355,8 +481,12 @@ document.addEventListener('DOMContentLoaded', () => {
         fetch(`/api/live/${currentJobId}`)
             .then(res => res.json())
             .then(data => {
-                liveOutput.textContent = data.output;
-                liveOutput.scrollTop = liveOutput.scrollHeight;
+                if (window.ScanQueueUI) {
+                    ScanQueueUI.updateLiveCliTabs(data, liveTabs, liveOutput);
+                } else {
+                    liveOutput.textContent = data.output;
+                    liveOutput.scrollTop = liveOutput.scrollHeight;
+                }
             })
             .catch(err => console.error(err));
     }
