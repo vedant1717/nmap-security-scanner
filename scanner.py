@@ -654,6 +654,7 @@ def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, st
             return {
                 'accessible_dirs': acc_str,
                 'total_found': len(hits),
+                'base_url': url,
                 'findings': findings,
                 'raw_output': output,
                 'command': command_str,
@@ -820,6 +821,7 @@ def scan_gobuster_dirs(target, wordlist_path=None, extensions='', threads=10, st
     return {
         'accessible_dirs': acc_str,
         'total_found': len(hits),
+        'base_url': active_base,
         'findings': findings,
         'raw_output': "".join(raw_lines),
         'command': command_str,

@@ -1192,6 +1192,7 @@ def process_gobuster_scans(job_id, targets, wordlist_path='', extensions='', thr
             'ip': target['ip'],
             'accessible_dirs': result['accessible_dirs'],
             'total_found': result.get('total_found', 0),
+            'base_url': result.get('base_url', ''),
             'findings': '\n'.join(result['findings']) if isinstance(result['findings'], list) else result['findings'],
             'raw_output': result['raw_output'],
             'command': result['command'],

@@ -566,6 +566,16 @@ tbody tr:hover td {
 .badge-critical { background: rgba(248, 113, 113, 0.16); color: var(--critical-color); border: 1px solid rgba(248, 113, 113, 0.38); }
 .badge-warning { background: rgba(251, 191, 36, 0.16); color: var(--warning-color); border: 1px solid rgba(251, 191, 36, 0.38); }
 .badge-info { background: rgba(56, 189, 248, 0.15); color: var(--info-color); border: 1px solid rgba(56, 189, 248, 0.35); }
+a.dir-link-badge {
+    text-decoration: none;
+    cursor: pointer;
+    transition: transform 0.15s ease, filter 0.15s ease, box-shadow 0.15s ease;
+}
+a.dir-link-badge:hover {
+    transform: translateY(-1px);
+    filter: brightness(1.18);
+    box-shadow: 0 4px 12px rgba(16, 185, 129, 0.25);
+}
 
 /* Modals */
 .modal {

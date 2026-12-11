@@ -395,7 +395,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (!res.accessible_dirs || res.accessible_dirs.includes('No accessible') || res.accessible_dirs.includes('unreachable') || res.accessible_dirs.includes('Error')) {
                     dirsTd.innerHTML = `<span class="badge badge-warning">${res.accessible_dirs || 'None'}</span>`;
                 } else {
-                    const items = res.accessible_dirs.split(',').map(d => `<span class="badge badge-info" style="background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.45); color: #34d399;">${d.trim()}</span>`).join(' ');
+                    const baseUrl = (res.base_url || (String(res.ip).startsWith('http') ? res.ip : `https://${res.ip}`)).replace(/\/+$/, '');
+                    const items = res.accessible_dirs.split(',').map(d => {
+                        const label = d.trim();
+                        const pathMatch = label.match(/^(\/[^\s(]*)/);
+                        const path = pathMatch ? pathMatch[1] : '';
+                        if (path) {
+                            const href = `${baseUrl}${path}`;
+                            return `<a href="${href}" target="_blank" rel="noopener noreferrer" title="Open ${href}" class="badge badge-info dir-link-badge" style="background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.45); color: #34d399;">${label} ↗</a>`;
+                        }
+                        return `<span class="badge badge-info" style="background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.45); color: #34d399;">${label}</span>`;
+                    }).join(' ');
                     dirsTd.innerHTML = `<div style="display:flex; flex-wrap:wrap; gap:5px;">${items}</div>`;
                 }
 
