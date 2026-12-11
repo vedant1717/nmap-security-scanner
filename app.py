@@ -1532,29 +1532,108 @@ def get_live_output(job_id):
         'targets': []
     })
 
+MODULE_NAMES = {
+    'service': 'Service_SSL',
+    'port': 'Open_Ports',
+    'ip': 'IP_Accessibility',
+    'automator': 'Nmap_Automator',
+    'gobuster': 'Gobuster',
+}
+
+
+def _safe_req_id(req_id):
+    return re.sub(r'[^A-Za-z0-9_\-]', '_', str(req_id or '').strip()).strip('_')
+
+
+def _send_csv_reports(job, job_type, headers, row_builder):
+    """Export CSV report(s), separated per Request ID using <ReqID>_<Module>.csv naming."""
+    module_name = MODULE_NAMES.get(job_type, 'Scan')
+    req_filter = request.args.get('request_id', '').strip()
+
+    lock = job.get('_lock')
+    if lock:
+        with lock:
+            results = list(job.get('results', []))
+    else:
+        results = list(job.get('results', []))
+
+    if req_filter:
+        results = [r for r in results if (r.get('request_id') or '') == req_filter]
+
+    if not results:
+        return jsonify({'error': 'No results found to export'}), 404
+
+    groups = {}
+    group_order = []
+    for res in results:
+        req_id = (res.get('request_id') or '').strip()
+        if req_id not in groups:
+            groups[req_id] = []
+            group_order.append(req_id)
+        groups[req_id].append(res)
+
+    if len(group_order) == 1:
+        req_id = group_order[0]
+        si = io.StringIO()
+        writer = csv.writer(si)
+        writer.writerow(headers)
+        for res in groups[req_id]:
+            writer.writerow(row_builder(res))
+        output = io.BytesIO()
+        output.write(si.getvalue().encode('utf-8'))
+        output.seek(0)
+        safe_req = _safe_req_id(req_id)
+        dl_name = f"{safe_req}_{module_name}.csv" if safe_req else f"{module_name}_Report.csv"
+        return send_file(output, mimetype='text/csv', as_attachment=True, download_name=dl_name)
+
+    zip_buffer = io.BytesIO()
+    used_names = {}
+    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for req_id in group_order:
+            si = io.StringIO()
+            writer = csv.writer(si)
+            writer.writerow(headers)
+            for res in groups[req_id]:
+                writer.writerow(row_builder(res))
+            safe_req = _safe_req_id(req_id) or 'General'
+            fname = f"{safe_req}_{module_name}.csv"
+            if fname in used_names:
+                used_names[fname] += 1
+                fname = f"{safe_req}_{module_name}_{used_names[fname]}.csv"
+            else:
+                used_names[fname] = 1
+            zf.writestr(fname, si.getvalue().encode('utf-8'))
+
+    zip_buffer.seek(0)
+    return send_file(
+        zip_buffer,
+        mimetype='application/zip',
+        as_attachment=True,
+        download_name=f"{module_name}_CSV_Reports.zip"
+    )
+
+
 @app.route('/api/download/<job_id>', methods=['GET'])
 @login_required
 def download_report(job_id):
     job = scan_jobs.get(job_id)
     if not job or job['status'] != 'completed':
         return jsonify({'error': 'Job not ready or not found'}), 404
-        
-    si = io.StringIO()
-    writer = csv.writer(si)
-    writer.writerow(['IP', 'Port', 'Service', 'Version', 'Findings', 'Recommendation'])
-    
-    for res in job['results']:
-        writer.writerow([res['ip'], res['port'], res['service'], res['version'], res['findings'], res['recommendation']])
-        
-    output = io.BytesIO()
-    output.write(si.getvalue().encode('utf-8'))
-    output.seek(0)
-    
-    return send_file(
-        output,
-        mimetype='text/csv',
-        as_attachment=True,
-        download_name='nmap_scan_report.csv'
+
+    return _send_csv_reports(
+        job,
+        'service',
+        ['Request ID', 'IP/URL', 'Port', 'Linked Info', 'Service', 'Version', 'Findings', 'Recommendation'],
+        lambda res: [
+            res.get('request_id', ''),
+            res['ip'],
+            res['port'],
+            res.get('linked_info', ''),
+            res['service'],
+            res['version'],
+            res['findings'],
+            res['recommendation'],
+        ],
     )
 
 @app.route('/api/download_ports/<job_id>', methods=['GET'])
@@ -1563,23 +1642,12 @@ def download_ports_report(job_id):
     job = scan_jobs.get(job_id)
     if not job or job['status'] != 'completed':
         return jsonify({'error': 'Job not ready or not found'}), 404
-        
-    si = io.StringIO()
-    writer = csv.writer(si)
-    writer.writerow(['IP', 'Open Ports'])
-    
-    for res in job['results']:
-        writer.writerow([res['ip'], res['open_ports']])
-        
-    output = io.BytesIO()
-    output.write(si.getvalue().encode('utf-8'))
-    output.seek(0)
-    
-    return send_file(
-        output,
-        mimetype='text/csv',
-        as_attachment=True,
-        download_name='open_ports_report.csv'
+
+    return _send_csv_reports(
+        job,
+        'port',
+        ['Request ID', 'IP/URL', 'Linked Info', 'Open Ports'],
+        lambda res: [res.get('request_id', ''), res['ip'], res.get('linked_info', ''), res['open_ports']],
     )
 
 @app.route('/api/download_ip/<job_id>', methods=['GET'])
@@ -1588,23 +1656,12 @@ def download_ip_report(job_id):
     job = scan_jobs.get(job_id)
     if not job or job['status'] != 'completed':
         return jsonify({'error': 'Job not ready or not found'}), 404
-        
-    si = io.StringIO()
-    writer = csv.writer(si)
-    writer.writerow(['IP', 'Accessibility'])
-    
-    for res in job['results']:
-        writer.writerow([res['ip'], res['accessibility']])
-        
-    output = io.BytesIO()
-    output.write(si.getvalue().encode('utf-8'))
-    output.seek(0)
-    
-    return send_file(
-        output,
-        mimetype='text/csv',
-        as_attachment=True,
-        download_name='ip_accessibility_report.csv'
+
+    return _send_csv_reports(
+        job,
+        'ip',
+        ['Request ID', 'IP/URL', 'Linked Info', 'Accessibility'],
+        lambda res: [res.get('request_id', ''), res['ip'], res.get('linked_info', ''), res['accessibility']],
     )
 
 import html as html_lib
@@ -1821,23 +1878,12 @@ def download_automator_report(job_id):
     job = scan_jobs.get(job_id)
     if not job or job['status'] != 'completed':
         return jsonify({'error': 'Job not ready or not found'}), 404
-        
-    si = io.StringIO()
-    writer = csv.writer(si)
-    writer.writerow(['IP', 'Open Ports', 'Findings'])
-    
-    for res in job['results']:
-        writer.writerow([res['ip'], res['open_ports'], res['findings']])
-        
-    output = io.BytesIO()
-    output.write(si.getvalue().encode('utf-8'))
-    output.seek(0)
-    
-    return send_file(
-        output,
-        mimetype='text/csv',
-        as_attachment=True,
-        download_name='nmap_automator_report.csv'
+
+    return _send_csv_reports(
+        job,
+        'automator',
+        ['Request ID', 'IP/URL', 'Linked Info', 'Open Ports', 'Findings'],
+        lambda res: [res.get('request_id', ''), res['ip'], res.get('linked_info', ''), res['open_ports'], res['findings']],
     )
 
 @app.route('/api/download_automator_raw/<job_id>/<ip>', methods=['GET'])
@@ -2033,6 +2079,11 @@ def _build_result_html(job_type, res):
 
     linked_info = res.get('linked_info', '')
     linked_html = f'<p style="color:#58a6ff; font-size: 0.9em;">Linked: {html_lib.escape(linked_info)}</p>' if linked_info else ''
+    req_id = _safe_req_id(res.get('request_id', ''))
+    mod_name = MODULE_NAMES.get(job_type, 'Scan')
+    if req_id:
+        safe_port_suffix = f"_{re.sub(r'[^A-Za-z0-9._\\-]', '_', str(res.get('port', '')))}" if (job_type == 'service' and res.get('port')) else ''
+        filename = f"{req_id}_{mod_name}_{safe_ip}{safe_port_suffix}.html"
 
     final_html = f"""<!DOCTYPE html>
 <html>
@@ -2098,7 +2149,7 @@ def download_bulk_html(job_id):
                 'content': html_content,
                 'request_id': req_id,
             })
-        return jsonify({'files': files_payload})
+        return jsonify({'files': files_payload, 'module_name': MODULE_NAMES.get(job_type, 'Scan')})
 
     zip_buffer = io.BytesIO()
     used_names = {}
@@ -2129,29 +2180,18 @@ def download_gobuster_report(job_id):
     if not job or job['status'] != 'completed':
         return jsonify({'error': 'Job not ready or not found'}), 404
 
-    si = io.StringIO()
-    writer = csv.writer(si)
-    writer.writerow(['Request ID', 'Target', 'Linked Info', 'Total Found', 'Accessible Directories', 'Findings'])
-
-    for res in job['results']:
-        writer.writerow([
+    return _send_csv_reports(
+        job,
+        'gobuster',
+        ['Request ID', 'Target', 'Linked Info', 'Total Found', 'Accessible Directories', 'Findings'],
+        lambda res: [
             res.get('request_id', ''),
             res['ip'],
             res.get('linked_info', ''),
             res.get('total_found', 0),
             res.get('accessible_dirs', ''),
             res.get('findings', ''),
-        ])
-
-    output = io.BytesIO()
-    output.write(si.getvalue().encode('utf-8'))
-    output.seek(0)
-
-    return send_file(
-        output,
-        mimetype='text/csv',
-        as_attachment=True,
-        download_name='gobuster_directory_report.csv'
+        ],
     )
 
 

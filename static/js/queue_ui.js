@@ -328,16 +328,22 @@
         });
     }
 
+    const MODULE_NAMES = {
+        service: 'Service_SSL',
+        port: 'Open_Ports',
+        ip: 'IP_Accessibility',
+        automator: 'Nmap_Automator',
+        gobuster: 'Gobuster',
+    };
+
     function getPngFilename(scanType, res) {
+        const modName = MODULE_NAMES[scanType] || 'Scan';
         const safeIp = (res.ip || 'target').replace(/[^A-Za-z0-9_\-]/g, '_');
-        let base;
-        if (scanType === 'port') base = `open_ports_${safeIp}`;
-        else if (scanType === 'ip') base = `ip_accessibility_${safeIp}`;
-        else if (scanType === 'automator') base = `nmap_automator_${safeIp}`;
-        else if (scanType === 'gobuster') base = `gobuster_${safeIp}`;
-        else {
-            const safePort = String(res.port || '').replace(/[^A-Za-z0-9_\-]/g, '_');
-            base = `nmap_raw_${safeIp}_${safePort}`;
+        const safeReq = (res.request_id || '').trim().replace(/[^A-Za-z0-9_\-]/g, '_').replace(/^_+|_+$/g, '');
+        let base = safeReq ? `${safeReq}_${modName}_${safeIp}` : `${modName}_${safeIp}`;
+        if (scanType === 'service' && res.port) {
+            const safePort = String(res.port).replace(/[^A-Za-z0-9_\-]/g, '_');
+            base = `${base}_${safePort}`;
         }
         return `${base.replace(/\./g, '_')}.png`;
     }
@@ -470,7 +476,7 @@
         }
     }
 
-    async function downloadGroupedZips(items, baseSuffix, jobId, splitEnabled) {
+    async function downloadGroupedZips(items, moduleName, formatLabel, jobId, splitEnabled) {
         const groups = {};
         const groupOrder = [];
         items.forEach(item => {
@@ -482,13 +488,14 @@
             groups[key].push(item);
         });
 
+        const mod = moduleName || 'Scan';
         const hasNamedGroups = groupOrder.some(k => k !== '');
         for (let g = 0; g < groupOrder.length; g++) {
             const reqId = groupOrder[g];
-            const safeReq = reqId ? reqId.replace(/[^A-Za-z0-9_\-]/g, '_') : '';
+            const safeReq = reqId ? reqId.replace(/[^A-Za-z0-9_\-]/g, '_').replace(/^_+|_+$/g, '') : '';
             const baseName = hasNamedGroups && safeReq
-                ? `${safeReq}_${baseSuffix}`
-                : `nmap_${baseSuffix}_${(jobId || 'scan').slice(0, 8)}`;
+                ? `${safeReq}_${mod}_${formatLabel}`
+                : `${mod}_${formatLabel}_${(jobId || 'scan').slice(0, 8)}`;
             await downloadEntriesAsZips(groups[reqId], baseName, Boolean(splitEnabled));
             if (g + 1 < groupOrder.length) {
                 await new Promise(r => setTimeout(r, 400));
@@ -513,7 +520,7 @@
                 data: encoder.encode(f.content || ''),
                 request_id: f.request_id || ''
             }));
-            await downloadGroupedZips(entries, 'html_pocs', jobId, splitEnabled);
+            await downloadGroupedZips(entries, data.module_name || 'Scan', 'HTML', jobId, splitEnabled);
         })
         .catch(err => alert(err.message));
     }
@@ -549,7 +556,7 @@
     async function downloadBulkPngZip(scanType, results, selectedIds, jobId, splitEnabled) {
         const entries = await buildPngEntries(scanType, results, selectedIds);
         if (!entries.length) return;
-        await downloadGroupedZips(entries, 'png_pocs', jobId, splitEnabled);
+        await downloadGroupedZips(entries, MODULE_NAMES[scanType] || 'Scan', 'PNG', jobId, splitEnabled);
     }
 
     async function downloadBulkPngSeparate(scanType, results, selectedIds) {
